@@ -2,10 +2,10 @@ name: Kerala recipes bot
 
 on:
   schedule:
-    # Every 15 minutes from 06:00 to 23:00 IST. IST = UTC + 5:30, so:
-    - cron: "30,45 0 * * *"     # 06:00, 06:15 IST
-    - cron: "*/15 1-16 * * *"   # 06:30 ... 22:15 IST
-    - cron: "0,15,30 17 * * *"  # 22:30, 22:45, 23:00 IST
+    # Every 5 minutes (GitHub's minimum) from 06:00 to 23:00 IST. IST = UTC + 5:30, so:
+    - cron: "30-55/5 0 * * *"   # 06:00 ... 06:25 IST
+    - cron: "*/5 1-16 * * *"    # 06:30 ... 22:25 IST
+    - cron: "0-30/5 17 * * *"   # 22:30 ... 23:00 IST
   workflow_dispatch:
     inputs:
       command:

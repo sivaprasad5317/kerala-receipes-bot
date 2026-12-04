@@ -85,6 +85,11 @@ class App:
     def auto_approve(self) -> bool:
         return _truthy(self.store.config("auto_approve", "false"))
 
+    @property
+    def own_images(self) -> bool:
+        """True when you supply photos yourself (e.g. made in the ChatGPT app) instead of AI images."""
+        return self.store.config("image_source", "ai").strip().lower() == "own"
+
     def require(self, group: str) -> None:
         missing = self.s.missing(group)
         if missing:
@@ -186,7 +191,8 @@ class App:
         queued = self.store.by_status("queued")
         recipe = recipe or (queued[0] if queued else None)
         # Check every quota up front so we never spend a Gemini call and then fail on images.
-        self._ensure_quota("image")
+        if not self.own_images:
+            self._ensure_quota("image")
         self._ensure_quota("gemini", 1 if recipe else 2)
         if recipe is None:
             idea = self.gemini.suggest_dish(self.store.existing_names())
@@ -194,11 +200,14 @@ class App:
             log.info("Queue was empty; Gemini suggested %s", recipe.label)
         try:
             content = self.gemini.draft(recipe)
-            url, jpeg = self.make_image(recipe, content.image_prompt)
+            if self.own_images:
+                url, jpeg = "", None  # waits for your photo
+            else:
+                url, jpeg = self.make_image(recipe, content.image_prompt)
         except Exception as exc:
             self.store.update(recipe, error=f"draft: {redact(exc)}"[:400])
             raise
-        status = "approved" if self.auto_approve else "drafted"
+        status = "approved" if self.auto_approve and url else "drafted"
         self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
                           image_prompt=content.image_prompt, image_url=url, status=status, error="", post_date="")
         if status == "approved":
@@ -223,9 +232,37 @@ class App:
             slot = self.slot_of(recipe)
             head += f"\n✅ Auto-approved: {sch.human_dt(slot, self.now()) if slot else 'no free slot yet'}"
         buttons = draft_buttons(recipe.id)
-        self.tg.send_photo(photo or recipe.image_url, head)
+        chatgpt = (f"\n\n🎨 For a more realistic photo, paste this into the ChatGPT app, save the image and "
+                   f"send it to me with caption {recipe.id}:\n\n{self.chatgpt_prompt(recipe)}")
+        if photo or recipe.image_url:
+            self.tg.send_photo(photo or recipe.image_url, head + chatgpt)
+        else:
+            self.tg.send(head + "\n📷 No image yet." + chatgpt)
         self.tg.send(f"📸 Instagram caption #{recipe.id}:\n\n{recipe.ig_caption}")
         self.tg.send(f"📘 Facebook caption #{recipe.id}:\n\n{recipe.fb_caption}", buttons=buttons)
+
+    def chatgpt_prompt(self, recipe: Recipe) -> str:
+        base = recipe.image_prompt or f"{recipe.recipe_name}, a Kerala dish, served the traditional way"
+        return (f"Create a realistic photo: {base.rstrip('. ')}. Shot on a phone in a real Kerala home, "
+                "natural daylight, true-to-life colours, no people, no hands, no text. Portrait 4:5.")
+
+    def approve(self, r: Recipe) -> str:
+        if r.status in ("posted", "posting", "skipped"):
+            return f"{r.label} is already {r.status}."
+        if not r.image_url:
+            return (f"📷 {r.label} has no image yet. Send me a photo with caption {r.id} first "
+                    "(or tap 🖼 New image for an AI one).")
+        if not r.ig_caption:
+            return f"{r.label} has no captions yet. Use /next to draft it."
+        if r.status != "approved":
+            self.store.update(r, status="approved", post_date="", error="")
+        self.sync_schedule()
+        when = self.slot_of(r)
+        if not when:
+            return f"✅ Approved {r.label}, but there's no free slot in the next 30 days."
+        if when <= self.now():
+            return f"✅ Approved {r.label}. Posting in this run ({when:%H:%M} slot)."
+        return f"✅ Approved {r.label}. Posting {sch.human_dt(when, self.now())}."
 
     def regenerate_image(self, recipe: Recipe) -> None:
         self.require("drafts")
@@ -253,7 +290,7 @@ class App:
             changes.update(ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
                            image_prompt=content.image_prompt, post_date="",
                            status="approved" if self.auto_approve else "drafted")
-        elif recipe.status in ("queued", "failed", "skipped"):
+        elif recipe.status in ("queued", "failed", "skipped") or (recipe.status == "drafted" and self.auto_approve):
             changes.update(status="approved" if self.auto_approve else "drafted", post_date="")
         self.store.update(recipe, **changes)
         if recipe.status == "approved":

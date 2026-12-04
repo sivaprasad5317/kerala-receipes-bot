@@ -4,15 +4,18 @@ Fully automated, **100% free** posting for your Kerala recipes page on Instagram
 controlled from your phone through a Telegram bot.
 
 - **Page:** [PAGE NAME] · **Instagram:** [@handle]
-- **How it works:** every 15 minutes (6 AM–11 PM IST) GitHub Actions wakes up and:
+- **How it works:** every 5 minutes (6 AM–11 PM IST) GitHub Actions wakes up and:
   1. reads your Telegram commands and button taps,
   2. drafts just enough posts for your upcoming slots, one per run (Gemini writes English captions,
      Cloudflare FLUX makes the photo, or you send your own),
   3. posts approved drafts whose slot time has arrived, then replies with the live links.
 - **Your data:** everything lives in one Google Sheet, which you can edit in the Google Sheets phone app.
 
-> ⏱ **Replies take up to ~15 minutes.** There is no server: the bot only "wakes up" when GitHub's
-> scheduler runs it, and GitHub cron is not instant (it's sometimes 5–15 minutes late at busy times).
+> ⏱ **Replies and button taps take about 5–10 minutes.** There is no server: the bot only "wakes up" when
+> GitHub's scheduler runs it (every 5 minutes, GitHub's minimum), and GitHub cron is often a few minutes
+> late. Taps and messages are never lost: they wait in Telegram until the next run. **Between 11 PM and
+> 6 AM IST the bot sleeps**, so anything you send at night is handled at 6 AM. To handle them right away,
+> use **Actions → Kerala recipes bot → Run workflow**.
 
 ---
 
@@ -41,7 +44,7 @@ all keys stay private (keys live in GitHub Secrets, which are never shown in log
 
 | Service | Free quota | Bot's safe limit | Resets |
 |---|---|---|---|
-| GitHub Actions (public repo) | Unlimited minutes on standard runners | ~68 short runs/day | – |
+| GitHub Actions (public repo) | Unlimited minutes on standard runners | ~205 short runs/day (every 5 min) | – |
 | Cloudflare Workers AI (FLUX.1 schnell) | 10,000 neurons/day (one 8-step image ≈ 100 neurons, approx.) | **20 images/day** | 00:00 UTC = **05:30 IST** |
 | Gemini API free tier | Depends on the model. Reported figures range from ~20 requests/day (Flash) to several hundred (Flash-Lite). Check your project's limits in AI Studio. | **15 calls/day** (each retry counts) | Midnight Pacific = **13:30 IST** (12:30 during US summer time) |
 | Google Sheets API | 300 requests/min per project, 60/min per user | A few dozen per run | Every minute |
@@ -70,6 +73,7 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/add Kappa biriyani \| Kottayam style` | Queue a recipe (the part after `\|` is optional notes) |
 | `/queue` | Approved (today), rolled-over, drafts waiting, queued recipes |
 | `/next` | Make the next draft right now |
+| `/approve 12` · or just type `approve` | Approve draft #12 (plain "approve" = your latest draft). Same as the ✅ button |
 | `/post 12` | Post #12 at the next free slot |
 | `/post 12 now` | Extra post right away, on top of your 4 daily slots (doesn't use one up; only the 25/day safety cap applies). For a half-posted item, retries only the missing platform |
 | `/editig 12 new caption…` | Replace the Instagram caption (multi-line is fine; max 2,200 chars, 5 hashtags) |
@@ -79,6 +83,7 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/slots` · `/slots 09:00,13:00,16:00,21:00` | Show · set posting times (IST, 24-hour, between 06:00 and 23:00) |
 | `/pause` · `/resume` | Stop/restart drafts and scheduled posts (`/post 12 now` still works) |
 | `/autoapprove on` / `off` | Auto-schedule new drafts without waiting for ✅ |
+| `/images own` / `ai` | `own`: drafts come with captions + a ChatGPT prompt and wait for your photo (no AI image made). `ai`: Cloudflare makes an image for every draft (default) |
 | `/status` | Posts today vs limit, next slot, queue, rolled-over, free-tier usage, paused |
 | `/help` | The list |
 | 📷 photo with caption `12` | Use your own photo for recipe #12 (replaces the AI image, keeps the captions) |
@@ -95,15 +100,21 @@ post with ingredients and steps and up to 3 hashtags.
 
 AI food photos can look "too perfect". Here's what helps, best first:
 
-1. **Use real photos (best, free).** Snap the dish on your phone and send it to the bot (see the 📷 rows
+1. **Use ChatGPT images (free, manual, ~30 seconds a post).** Every draft includes a ready-made
+   **ChatGPT prompt** under the photo. Copy it into the ChatGPT app, save the image it makes, and send it to
+   the bot with the recipe number as caption (like `12`). Send `/images own` if you want to skip the
+   Cloudflare image completely: drafts then arrive with captions + prompt and wait for your photo.
+   There's no free way for the bot to fetch images from ChatGPT by itself: ChatGPT has no API for that,
+   and OpenAI's image API is pay-per-image, which breaks the zero-cost rule.
+2. **Use real photos (best, free).** Snap the dish on your phone and send it to the bot (see the 📷 rows
    above). For full quality, send it as a **file** (📎 → File) rather than a compressed photo. The bot fixes
    the rotation, crops/pads it to Instagram's 4:5 (1080×1350) and adds your watermark. Real home-cooked
    photos also do better with a food audience than AI images.
-2. **Tap 🖼 New image** when an AI image looks off: each one is a fresh attempt.
-3. **The bot already pushes for realism:** Gemini describes how the dish really looks and is served,
+3. **Tap 🖼 New image** when an AI image looks off: each one is a fresh attempt.
+4. **The bot already pushes for realism:** Gemini describes how the dish really looks and is served,
    every prompt ends with a "candid phone photo in a Kerala home kitchen, natural light, small
    imperfections, not CGI" style, and FLUX runs at its highest quality setting (8 steps).
-4. **Other free options, if you want to try later:** Cloudflare's newer FLUX.2 models (klein 4B / 9B)
+5. **Other free options, if you want to try later:** Cloudflare's newer FLUX.2 models (klein 4B / 9B)
    look more realistic, but they use much more of the free daily allowance (for 9B, reportedly only a
    handful of images a day). I couldn't confirm their request format from here, so they aren't wired in
    yet. Google's Gemini image models (Nano Banana) need billing, so they're out under the zero-cost rule.
@@ -212,11 +223,11 @@ Want to rehearse with zero API calls? On a computer:
 ```bash
 pip install -r requirements-dev.txt
 python scripts/dry_run_mocked.py   # every API mocked: add → draft → approve → post → dry-run
-pytest                             # 100 tests, all HTTP mocked
+pytest                             # 105 tests, all HTTP mocked
 ```
 
 ### 8. Go live
-1. Send `/status` to your bot. Within ~15 minutes you'll get a reply, which means everything is connected.
+1. Send `/status` to your bot. Within ~5–10 minutes you'll get a reply, which means everything is connected.
 2. `/add` a few dishes (or type them straight into the Sheet).
 3. The bot drafts for your next slots, sends them to you, and posts each one you ✅ approve at its slot.
    It replies with the Instagram + Facebook links.
@@ -265,6 +276,7 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
 | `max_posts_per_day` | scheduled posts per day, 1–25 (default 4, same as `/limit`) |
 | `post_slots` | default `09:00,13:00,16:00,21:00` |
 | `paused`, `auto_approve` | `true` / `false` |
+| `image_source` | `ai` (Cloudflare makes images) or `own` (you send photos, e.g. from ChatGPT); same as `/images` |
 | `telegram_update_offset` | bot bookkeeping, don't edit |
 | `post_log` | times of recent posts (rolling counter; manual ones end in `manual`), don't edit |
 | `gemini_calls`, `gemini_day`, `images`, `images_day` | today's free-tier usage counters |
@@ -276,7 +288,7 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
 
 | Problem | Fix |
 |---|---|
-| Bot doesn't reply | Wait ~15 min. Check the **Actions** tab for a red run. Check `TELEGRAM_CHAT_ID`. Outside 6 AM–11 PM IST the bot sleeps. |
+| Bot doesn't reply / buttons do nothing | Wait 5–10 min (taps are handled on the next run, not instantly). Between 11 PM and 6 AM IST the bot sleeps, so use **Run workflow** to handle them now. Check the **Actions** tab for scheduled runs and red runs. Check `TELEGRAM_CHAT_ID`. Outside 6 AM–11 PM IST the bot sleeps. |
 | `Conflict: can't use getUpdates while webhook is active` | Open `https://api.telegram.org/bot<TOKEN>/deleteWebhook` once. |
 | "Missing GitHub Secrets: …" | Add the named secret (exact spelling) in Settings → Secrets → Actions. |
 | Sheets `403` / `PERMISSION_DENIED` | Share the Sheet with the service account email as **Editor**, and make sure the Google Sheets API is enabled. |

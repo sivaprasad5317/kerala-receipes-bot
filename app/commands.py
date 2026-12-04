@@ -20,6 +20,7 @@ HELP = f"""🍛 Kerala Recipes bot: commands
 /add <dish> | <notes>: queue a recipe (notes optional)
 /queue: upcoming, rolled-over and waiting items
 /next: make the next draft now
+/approve <id>: approve a draft (or just type "approve" for the latest)
 /post <id>: post at the next free slot
 /post <id> now: extra post right away (doesn't use a daily slot)
 /editig <id> <text>: replace the Instagram caption
@@ -29,12 +30,13 @@ HELP = f"""🍛 Kerala Recipes bot: commands
 /slots: show times · /slots 09:00,13:00,16:00,21:00: set posting times (IST)
 /pause · /resume
 /autoapprove on|off
+/images own|ai: your own photos (e.g. from ChatGPT) or AI images
 /status: limits, next slot, queue, free-tier usage
 
 📷 Your own photo: send a food photo with the recipe number as caption (like 12) to use it
 for that draft, or with a dish name to make a new post from it. Real photos beat AI images.
 
-Replies can take up to ~15 minutes (the bot wakes every 15 min, 6 AM-11 PM IST)."""
+Replies take about 5-10 minutes (the bot wakes every 5 min, 6 AM-11 PM IST)."""
 
 RUN_START, RUN_END = time(6, 0), time(23, 0)
 
@@ -61,7 +63,8 @@ class CommandRouter:
             self.on_photo(message)
             return
         text = (message.get("text") or "").strip()
-        m = re.match(r"^/(\w+)(?:@\w+)?\s*(.*)$", text, re.S)
+        m = re.match(r"^/(\w+)(?:@\w+)?\s*(.*)$", text, re.S) or \
+            re.match(r"^(approve|skip|status|queue|next|help)\b[\s:#]*(.*)$", text, re.S | re.I)  # plain words
         if not m:
             self.tg.send("Send /help to see what I can do.")
             return
@@ -86,7 +89,7 @@ class CommandRouter:
         if not dt:
             return "no free slot in the next 30 days"
         if dt <= self.app.now():
-            return f"in the next run, within ~15 min ({dt:%H:%M} slot)"
+            return f"in the next run, within ~5-10 min ({dt:%H:%M} slot)"
         return sch.human_dt(dt, self.app.now())
 
     # ---- commands -----------------------------------------------------------
@@ -176,6 +179,31 @@ class CommandRouter:
 
     def cmd_editfb(self, rest: str) -> str:
         return self._edit(rest, "fb_caption", "Facebook")
+
+    def cmd_approve(self, rest: str) -> str:
+        """/approve 12, or just "approve" for the latest draft."""
+        if rest.strip():
+            r, err = self._recipe(rest.split()[0])
+            if not r:
+                return err
+        else:
+            drafts = self.store.by_status("drafted")
+            if not drafts:
+                return "No drafts waiting. See /queue."
+            r = drafts[-1]
+        return self.app.approve(r)
+
+    def cmd_images(self, rest: str) -> str:
+        v = rest.strip().lower()
+        if v not in ("ai", "own"):
+            mode = "own (you send photos)" if self.app.own_images else "ai (Cloudflare FLUX)"
+            return (f"🖼 Image source: {mode}.\n/images own: I write captions + a ChatGPT prompt and wait for your "
+                    "photo.\n/images ai: I make an AI image for every draft.")
+        self.store.set_config("image_source", v)
+        if v == "own":
+            return ("✅ Images: your own. Each draft comes with a ChatGPT prompt: make the image in ChatGPT, "
+                    "save it, and send it to me with the recipe number as caption.")
+        return "✅ Images: AI (Cloudflare FLUX) for every draft."
 
     def cmd_skip(self, rest: str) -> str:
         r, err = self._recipe(rest)
@@ -307,10 +335,7 @@ class CommandRouter:
             return
         self.tg.remove_buttons(message_id)  # stale buttons can't be tapped twice
         if action == "approve":
-            if r.status != "approved":
-                self.store.update(r, status="approved", post_date="", error="")
-            self.app.sync_schedule()
-            self.tg.send(f"✅ Approved {r.label}. Posting {self._when(self.app.slot_of(r))}.")
+            self.tg.send(self.app.approve(r))
         elif action == "newimg":
             self.tg.send(f"🖼 Making a new image for {r.label}…")
             self.app.regenerate_image(r)

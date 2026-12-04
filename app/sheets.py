@@ -25,6 +25,7 @@ DEFAULT_CONFIG = {
     "post_slots": DEFAULT_SLOTS,
     "paused": "false",
     "auto_approve": "false",
+    "image_source": "ai",      # "ai" = Cloudflare FLUX, "own" = you send photos (e.g. from ChatGPT)
     "post_log": "",
     "gemini_calls": "0",
     "gemini_day": "",
