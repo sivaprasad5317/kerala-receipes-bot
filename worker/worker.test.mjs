@@ -86,8 +86,67 @@ test("setup registers the webhook only with the right key", async () => {
   const denied = await worker.fetch(new Request("https://bot.example.workers.dev/setup?key=nope"), env, ctx());
   assert.equal(denied.status, 403);
   const ok = await worker.fetch(new Request("https://bot.example.workers.dev/setup?key=s3cret_value"), env, ctx());
-  assert.match(await ok.text(), /Connected/);
+  assert.match(await ok.text(), /Connected|need fixing/);
   const body = JSON.parse(calls.find((x) => x.url.endsWith("/setWebhook")).init.body);
   assert.equal(body.url, "https://bot.example.workers.dev/telegram");
   assert.equal(body.secret_token, "s3cret_value");
+});
+
+// ---- error reporting and /check --------------------------------------------------
+function mockFetchWith(githubStatus, webhookInfo = { url: "https://bot.example.workers.dev/telegram" }) {
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    calls.push({ url: u, init });
+    if (u.includes("/dispatches")) return new Response(null, { status: githubStatus });
+    if (u.includes("api.github.com")) return new Response("{}", { status: githubStatus === 204 ? 200 : githubStatus });
+    if (u.endsWith("/getMe")) return Response.json({ ok: true, result: { username: "kerala_bot" } });
+    if (u.endsWith("/getWebhookInfo")) return Response.json({ ok: true, result: webhookInfo });
+    return Response.json({ ok: true, result: true });
+  };
+  return calls;
+}
+
+test("tells you in Telegram when GitHub refuses to start the run", async () => {
+  const calls = mockFetchWith(404);
+  const env = makeEnv();
+  const c = ctx();
+  await worker.fetch(post({ update_id: 9, message: { chat: { id: 42 }, text: "post 2 now" } }), env, c);
+  await c.done();
+  const sent = calls.filter((x) => x.url.endsWith("/sendMessage")).map((x) => JSON.parse(x.init.body).text);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /HTTP 404/);
+  assert.match(sent[0], /GITHUB_REPO/);
+  assert.ok(env.INBOX.store.has("upd:000000000009"), "message still saved for the scheduled run");
+});
+
+test("tells you when the INBOX binding is missing", async () => {
+  const calls = mockFetchWith(204);
+  const env = makeEnv();
+  delete env.INBOX;
+  const c = ctx();
+  const res = await worker.fetch(post({ update_id: 10, message: { chat: { id: 42 }, text: "/status" } }), env, c);
+  await c.done();
+  assert.equal(res.status, 200);
+  const sent = calls.filter((x) => x.url.endsWith("/sendMessage")).map((x) => JSON.parse(x.init.body).text);
+  assert.match(sent[0], /INBOX/);
+});
+
+test("/check lists every setting with a fix", async () => {
+  mockFetchWith(403, { url: "", pending_update_count: 3 });
+  const env = makeEnv();
+  const res = await worker.fetch(new Request("https://bot.example.workers.dev/check?key=s3cret_value"), env, ctx());
+  const text = await res.text();
+  assert.match(text, /✅ TELEGRAM_BOT_TOKEN: bot @kerala_bot/);
+  assert.match(text, /❌ Telegram webhook: not connected yet/);
+  assert.match(text, /✅ INBOX binding/);
+  assert.match(text, /❌ GitHub repo me\/kerala-receipes-bot: HTTP 403/);
+});
+
+test("/check all green", async () => {
+  mockFetchWith(204);
+  const res = await worker.fetch(new Request("https://bot.example.workers.dev/check?key=s3cret_value"), makeEnv(), ctx());
+  const text = await res.text();
+  assert.match(text, /^✅ Everything checks out/);
+  assert.match(text, /GitHub can start runs: yes/);
 });

@@ -288,7 +288,12 @@ them in a free Workers KV "inbox", and starts the GitHub run. Same Cloudflare ac
 
 **F. Connect Telegram**: in your phone browser open
 `https://recipes-doorbell.<your-subdomain>.workers.dev/setup?key=<your WEBHOOK_SECRET>`.
-You should see **✅ Connected!** Send `/status` to the bot: the reply comes in about a minute.
+You should see **✅ Connected!** and a list of green ticks. Send `/status` to the bot: the reply comes in about a minute.
+
+**Something not working?** Open `https://recipes-doorbell.<your-subdomain>.workers.dev/check?key=<your WEBHOOK_SECRET>`.
+It tests every setting (bot token, chat id, Telegram connection, INBOX binding, GitHub token and repo name)
+and shows ✅ or ❌ with the fix next to each one. If the Worker can't start a GitHub run, it also tells you
+in Telegram why.
 
 To switch back to 5-minute polling at any time, open the same link with `/teardown` instead of `/setup`
 and delete the `CF_KV_NAMESPACE_ID` secret. If the Worker can't start a run (for example the GitHub token
@@ -367,6 +372,7 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
 |---|---|
 | Bot doesn't reply / buttons do nothing | Without step 9: wait 5–10 min (taps are handled on the next run), and between 11 PM and 6 AM IST the bot sleeps, so use **Run workflow** or set up step 9. With step 9: check the Actions tab for a run started a few seconds after your message; if there's none, check the Worker's `GITHUB_TOKEN` and `GITHUB_REPO`. Also check `TELEGRAM_CHAT_ID`. |
 | `getUpdates: Conflict … webhook is active` | The Worker is connected but the bot doesn't know: add the `CF_KV_NAMESPACE_ID` (and `CF_KV_API_TOKEN`) GitHub Secrets, or open the Worker's `/teardown` link. |
+| You message the bot, nothing happens, no GitHub run starts | Open the Worker's `/check?key=…` link and fix every ❌. Most common: `GITHUB_REPO` misspelt (it is `sivaprasad5317/kerala-receipes-bot`), token missing **Actions: Read and write**, INBOX binding missing, or the old worker.js still deployed. |
 | Worker setup page says "Wrong or missing key" | The `key=` in the link must exactly match the Worker's `WEBHOOK_SECRET`. |
 | `Conflict: can't use getUpdates while webhook is active` | Open `https://api.telegram.org/bot<TOKEN>/deleteWebhook` once. |
 | "Missing GitHub Secrets: …" | Add the named secret (exact spelling) in Settings → Secrets → Actions. |
