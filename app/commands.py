@@ -22,9 +22,11 @@ HELP = f"""🍛 Kerala Recipes bot: commands
 /next: make the next draft now
 /approve <id>: approve a draft (or just type "approve" for the latest)
 /post <id>: post at the next free slot
-/post <id> now: extra post right away (doesn't use a daily slot)
+/post <id> now: publish right away (doesn't use a daily slot)
 /editig <id> <text>: replace the Instagram caption
 /editfb <id> <text>: replace the Facebook caption
+/cancel <id>: take a scheduled post off the schedule (keeps the draft)
+/delete <id>: remove a scheduled or drafted post for good (same as /skip)
 /skip <id>: skip a recipe
 /limit: show today's count · /limit 4: set scheduled posts per day (1-{HARD_DAILY_CAP})
 /slots: show times · /slots 09:00,13:00,16:00,21:00: set posting times (IST)
@@ -36,7 +38,8 @@ HELP = f"""🍛 Kerala Recipes bot: commands
 📷 Your own photo: send a food photo with the recipe number as caption (like 12) to use it
 for that draft, or with a dish name to make a new post from it. Real photos beat AI images.
 
-Replies take about 5-10 minutes (the bot wakes every 5 min, 6 AM-11 PM IST)."""
+Replies take about a minute with the instant-reply Worker set up (README step 9),
+otherwise 5-10 minutes (6 AM-11 PM IST)."""
 
 RUN_START, RUN_END = time(6, 0), time(23, 0)
 
@@ -64,7 +67,8 @@ class CommandRouter:
             return
         text = (message.get("text") or "").strip()
         m = re.match(r"^/(\w+)(?:@\w+)?\s*(.*)$", text, re.S) or \
-            re.match(r"^(approve|skip|status|queue|next|help)\b[\s:#]*(.*)$", text, re.S | re.I)  # plain words
+            re.match(r"^(approve|skip|status|queue|next|help|post|cancel|unschedule|delete)\b[\s:#]*(.*)$",
+                     text, re.S | re.I)  # plain words
         if not m:
             self.tg.send("Send /help to see what I can do.")
             return
@@ -204,6 +208,34 @@ class CommandRouter:
             return ("✅ Images: your own. Each draft comes with a ChatGPT prompt: make the image in ChatGPT, "
                     "save it, and send it to me with the recipe number as caption.")
         return "✅ Images: AI (Cloudflare FLUX) for every draft."
+
+    def cmd_cancel(self, rest: str) -> str:
+        """Take an approved post off the schedule but keep it as a draft."""
+        r, err = self._recipe(rest)
+        if not r:
+            return err
+        if r.status in ("posted", "posting"):
+            return f"{r.label} is already published, so it can't be unscheduled."
+        if r.status != "approved":
+            return f"{r.label} isn't scheduled (it's {r.status}). Use /delete {r.id} to drop it."
+        self.store.update(r, status="drafted", post_date="")
+        self.app.sync_schedule()
+        return (f"↩️ {r.label} is off the schedule and back to a draft. Approve it again anytime, "
+                f"or /delete {r.id} to drop it.")
+
+    def cmd_unschedule(self, rest: str) -> str:
+        return self.cmd_cancel(rest)
+
+    def cmd_delete(self, rest: str) -> str:
+        r, err = self._recipe(rest)
+        if not r:
+            return err
+        if r.status in ("posted", "posting"):
+            return (f"{r.label} is already published. Delete it from the Instagram/Facebook app "
+                    "(⋯ on the post → Delete).")
+        self.store.update(r, status="skipped", post_date="")
+        self.app.sync_schedule()
+        return f"🗑 {r.label} removed. It won't be posted. (Set its status back to queued in the Sheet to undo.)"
 
     def cmd_skip(self, rest: str) -> str:
         r, err = self._recipe(rest)

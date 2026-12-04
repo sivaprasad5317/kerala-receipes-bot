@@ -21,6 +21,10 @@ on:
         description: "Dry run (everything except publishing to Facebook/Instagram)"
         type: boolean
         default: false
+      source:
+        description: "Who started this run (set to telegram by the instant-reply Worker)"
+        required: false
+        default: "manual"
 
 permissions:
   contents: write   # commit images to images/
@@ -48,6 +52,9 @@ jobs:
           GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
+          CF_KV_API_TOKEN: ${{ secrets.CF_KV_API_TOKEN }}
+          TRIGGER_SOURCE: ${{ inputs.source }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}

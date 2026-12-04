@@ -39,7 +39,7 @@ def _truthy(v: str) -> bool:
 
 class App:
     def __init__(self, settings: Settings, store, tg, gemini=None, imagegen=None, storage=None, meta=None,
-                 now_fn: Callable[[], datetime] | None = None, dry_run: bool = False):
+                 now_fn: Callable[[], datetime] | None = None, dry_run: bool = False, inbox=None):
         self.s = settings
         self.store = store
         self.tg = tg
@@ -48,6 +48,7 @@ class App:
         self.storage = storage
         self.meta = meta
         self.dry_run = dry_run
+        self.inbox = inbox  # KVInbox when the instant-reply Worker is set up
         self.now_fn = now_fn or (lambda: datetime.now(IST))
         self.usage = Usage(store, {"gemini": settings.gemini_daily_limit, "image": settings.image_daily_limit},
                            self.alert, self.now_fn)
@@ -397,6 +398,8 @@ class App:
     def handle_updates(self) -> int:
         if not self.tg.enabled:
             return 0
+        if self.inbox is not None:
+            return self._handle_inbox()
         try:
             offset = int(self.store.config("telegram_update_offset", "0") or 0)
         except ValueError:
@@ -406,18 +409,28 @@ class App:
             offset = max(offset, int(update["update_id"]) + 1)
             # Save the offset first: a command is handled at most once, even if this run dies.
             self.store.set_config("telegram_update_offset", offset)
-            if not self.tg.is_from_owner(update):
-                log.info("Ignoring update from an unknown chat")
-                continue
-            try:
-                self.router.handle(update)
-            except QuotaReached as exc:
-                self.tg.send(f"⛔ {exc}. Nothing was generated.")
-            except Exception as exc:
-                log.exception("Command failed")
-                self.tg.send(f"⚠️ That didn't work: {redact(exc)}")
-            handled += 1
+            handled += self._handle_one(update)
         return handled
+
+    def _handle_inbox(self) -> int:
+        handled = 0
+        for key, update in self.inbox.fetch(wait=self.s.trigger_source == "telegram"):
+            self.inbox.delete(key)  # remove first: each message is handled at most once
+            handled += self._handle_one(update)
+        return handled
+
+    def _handle_one(self, update: dict) -> int:
+        if not self.tg.is_from_owner(update):
+            log.info("Ignoring update from an unknown chat")
+            return 0
+        try:
+            self.router.handle(update)
+        except QuotaReached as exc:
+            self.tg.send(f"⛔ {exc}. Nothing was generated.")
+        except Exception as exc:
+            log.exception("Command failed")
+            self.tg.send(f"⚠️ That didn't work: {redact(exc)}")
+        return 1
 
     # ---- one scheduled cycle ------------------------------------------------
     def _step(self, name: str, fn: Callable[[], object]) -> None:
@@ -462,7 +475,11 @@ def build_app(settings: Settings, dry_run: bool = False) -> App:
     imagegen = ImageGen(settings.cf_account_id, settings.cf_api_token, steps=settings.flux_steps)
     storage = GitHubStorage(settings.github_token, settings.github_repository, settings.github_branch)
     meta = Meta(settings.meta_page_token, settings.page_id, settings.ig_user_id, settings.graph_api_version)
-    return App(settings, store, tg, gemini, imagegen, storage, meta, dry_run=dry_run)
+    inbox = None
+    if settings.cf_kv_namespace_id:
+        from .inbox import KVInbox
+        inbox = KVInbox(settings.cf_account_id, settings.cf_kv_namespace_id, settings.cf_kv_api_token)
+    return App(settings, store, tg, gemini, imagegen, storage, meta, dry_run=dry_run, inbox=inbox)
 
 
 def main(argv: list[str] | None = None) -> int:

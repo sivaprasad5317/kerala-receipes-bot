@@ -57,7 +57,11 @@ class Telegram:
         except ValueError:
             raise TelegramError(f"Telegram {method}: HTTP {resp.status_code}")
         if not body.get("ok"):
-            raise TelegramError(f"Telegram {method}: {http.redact(body.get('description', resp.status_code))}")
+            desc = http.redact(body.get("description", resp.status_code))
+            if method == "getUpdates" and "webhook" in str(desc).lower():
+                desc += (" (the instant-reply Worker is connected, so add the CF_KV_NAMESPACE_ID secret on GitHub, "
+                         "or open the Worker's /teardown link to go back to 5-minute polling)")
+            raise TelegramError(f"Telegram {method}: {desc}")
         return body.get("result")
 
     # ---- receiving ----------------------------------------------------------

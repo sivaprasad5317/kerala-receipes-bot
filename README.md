@@ -11,6 +11,9 @@ controlled from your phone through a Telegram bot.
   3. posts approved drafts whose slot time has arrived, then replies with the live links.
 - **Your data:** everything lives in one Google Sheet, which you can edit in the Google Sheets phone app.
 
+> ⚡ **Set up the instant-reply Worker (step 9) and replies take about a minute, any time of day, with
+> no need to open GitHub.** Without it:
+>
 > ⏱ **Replies and button taps take about 5–10 minutes.** There is no server: the bot only "wakes up" when
 > GitHub's scheduler runs it (every 5 minutes, GitHub's minimum), and GitHub cron is often a few minutes
 > late. Taps and messages are never lost: they wait in Telegram until the next run. **Between 11 PM and
@@ -44,6 +47,8 @@ all keys stay private (keys live in GitHub Secrets, which are never shown in log
 
 | Service | Free quota | Bot's safe limit | Resets |
 |---|---|---|---|
+| Cloudflare Workers (instant replies) | 100,000 requests/day | One per Telegram message/tap | Daily |
+| Cloudflare Workers KV (inbox) | ~1,000 writes, 1,000 deletes, 1,000 lists, 100,000 reads per day | ~1 write + 1 delete per message, ~300 lists/day | 00:00 UTC |
 | GitHub Actions (public repo) | Unlimited minutes on standard runners | ~205 short runs/day (every 5 min) | – |
 | Cloudflare Workers AI (FLUX.1 schnell) | 10,000 neurons/day (one 8-step image ≈ 100 neurons, approx.) | **20 images/day** | 00:00 UTC = **05:30 IST** |
 | Gemini API free tier | Depends on the model. Reported figures range from ~20 requests/day (Flash) to several hundred (Flash-Lite). Check your project's limits in AI Studio. | **15 calls/day** (each retry counts) | Midnight Pacific = **13:30 IST** (12:30 during US summer time) |
@@ -75,6 +80,8 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/next` | Make the next draft right now |
 | `/approve 12` · or just type `approve` | Approve draft #12 (plain "approve" = your latest draft). Same as the ✅ button |
 | `/post 12` | Post #12 at the next free slot |
+| `/cancel 12` | Take #12 off the schedule but keep it as a draft (approve again later) |
+| `/delete 12` | Remove #12 for good: it won't be posted (for already-published posts, delete in the IG/FB app) |
 | `/post 12 now` | Extra post right away, on top of your 4 daily slots (doesn't use one up; only the 25/day safety cap applies). For a half-posted item, retries only the missing platform |
 | `/editig 12 new caption…` | Replace the Instagram caption (multi-line is fine; max 2,200 chars, 5 hashtags) |
 | `/editfb 12 new caption…` | Replace the Facebook caption |
@@ -223,7 +230,8 @@ Want to rehearse with zero API calls? On a computer:
 ```bash
 pip install -r requirements-dev.txt
 python scripts/dry_run_mocked.py   # every API mocked: add → draft → approve → post → dry-run
-pytest                             # 105 tests, all HTTP mocked
+pytest                             # 113 tests, all HTTP mocked
+node --test worker/worker.test.mjs   # Worker tests
 ```
 
 ### 8. Go live
@@ -231,6 +239,75 @@ pytest                             # 105 tests, all HTTP mocked
 2. `/add` a few dishes (or type them straight into the Sheet).
 3. The bot drafts for your next slots, sends them to you, and posts each one you ✅ approve at its slot.
    It replies with the Instagram + Facebook links.
+
+### 9. Instant replies from Telegram (recommended, free, ~15 minutes once)
+
+Without this, the bot only checks Telegram every 5 minutes (6 AM–11 PM IST), and you sometimes have to
+press **Run workflow** on GitHub. With it, every message, photo or button tap starts the bot right away,
+day or night, and buttons show "⏳ Got it" instantly. You never need to open GitHub.
+
+How it works: a tiny free Cloudflare Worker (`worker/worker.js`) receives your Telegram messages, keeps
+them in a free Workers KV "inbox", and starts the GitHub run. Same Cloudflare account, no card.
+
+**A. GitHub token for the Worker**
+1. github.com → your photo → **Settings → Developer settings → Personal access tokens → Fine-grained
+   tokens → Generate new token**.
+2. Name: `telegram-worker`. Expiration: the longest offered (set a calendar reminder to renew it).
+3. **Repository access: Only select repositories** → `kerala-receipes-bot`.
+4. **Permissions → Repository permissions → Actions: Read and write**. Nothing else.
+5. Generate and copy the token.
+
+**B. The KV inbox**
+1. dash.cloudflare.com → **Storage & Databases → Workers KV → Create** → name `recipes-inbox`.
+2. Copy its **ID** (the namespace ID).
+
+**C. Cloudflare token for the bot to read the inbox**
+1. Cloudflare → your profile → **API Tokens → Create Token → Create Custom Token**.
+2. Permissions: **Account → Workers KV Storage → Edit**. Account resources: your account. Create, copy.
+
+**D. Add 2 GitHub Secrets** (repo → Settings → Secrets and variables → Actions):
+`CF_KV_NAMESPACE_ID` = the ID from B, `CF_KV_API_TOKEN` = the token from C.
+
+**E. Create the Worker**
+1. Cloudflare → **Workers & Pages → Create → Create Worker** (Hello World) → name `recipes-doorbell` →
+   **Deploy**.
+2. **Edit code** → delete everything → paste the whole of
+   [`worker/worker.js`](worker/worker.js) (on GitHub open the file → **Raw** → select all → copy) → **Deploy**.
+3. Worker → **Settings → Bindings → Add → KV namespace**: variable name `INBOX`, namespace `recipes-inbox`.
+4. Worker → **Settings → Variables and Secrets → Add**:
+
+| Name | Type | Value |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | Secret | from BotFather |
+| `TELEGRAM_CHAT_ID` | Text | your chat id |
+| `WEBHOOK_SECRET` | Secret | make one up: 20+ letters/numbers, `_` and `-` allowed (e.g. `kerala_7Fq2mZ9xL4pW8`) |
+| `GITHUB_TOKEN` | Secret | the token from A |
+| `GITHUB_REPO` | Text | `sivaprasad5317/kerala-receipes-bot` |
+
+   Then **Deploy** again.
+
+**F. Connect Telegram**: in your phone browser open
+`https://recipes-doorbell.<your-subdomain>.workers.dev/setup?key=<your WEBHOOK_SECRET>`.
+You should see **✅ Connected!** Send `/status` to the bot: the reply comes in about a minute.
+
+To switch back to 5-minute polling at any time, open the same link with `/teardown` instead of `/setup`
+and delete the `CF_KV_NAMESPACE_ID` secret. If the Worker can't start a run (for example the GitHub token
+expired), nothing is lost: the 5-minute schedule still picks messages up from the inbox.
+
+---
+
+## 🚀 Post right now, cancel or delete
+
+- **Publish immediately:** `/post 12 now` (or type `post 12 now`). It goes out on Instagram + Facebook in
+  the next run (about a minute with step 9), and replies with the links. It doesn't use one of your 4 daily
+  slots. Only the 25/day safety cap applies.
+- **Brand-new post right now:** send a photo with the dish name as caption (or `/next`), then
+  `/post <number> now` once the draft arrives.
+- **Unschedule but keep it:** `/cancel 12`. It goes back to a draft; approve it again whenever you like.
+- **Delete a scheduled post:** `/delete 12` (same as `/skip 12`). It won't be posted, and the next post
+  moves up into the freed slot. Undo by setting its status back to `queued` in the Sheet.
+- **Already published?** Delete it in the Instagram / Facebook app (⋯ on the post → Delete). The bot
+  can't remove published posts.
 
 ---
 
@@ -288,7 +365,9 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
 
 | Problem | Fix |
 |---|---|
-| Bot doesn't reply / buttons do nothing | Wait 5–10 min (taps are handled on the next run, not instantly). Between 11 PM and 6 AM IST the bot sleeps, so use **Run workflow** to handle them now. Check the **Actions** tab for scheduled runs and red runs. Check `TELEGRAM_CHAT_ID`. Outside 6 AM–11 PM IST the bot sleeps. |
+| Bot doesn't reply / buttons do nothing | Without step 9: wait 5–10 min (taps are handled on the next run), and between 11 PM and 6 AM IST the bot sleeps, so use **Run workflow** or set up step 9. With step 9: check the Actions tab for a run started a few seconds after your message; if there's none, check the Worker's `GITHUB_TOKEN` and `GITHUB_REPO`. Also check `TELEGRAM_CHAT_ID`. |
+| `getUpdates: Conflict … webhook is active` | The Worker is connected but the bot doesn't know: add the `CF_KV_NAMESPACE_ID` (and `CF_KV_API_TOKEN`) GitHub Secrets, or open the Worker's `/teardown` link. |
+| Worker setup page says "Wrong or missing key" | The `key=` in the link must exactly match the Worker's `WEBHOOK_SECRET`. |
 | `Conflict: can't use getUpdates while webhook is active` | Open `https://api.telegram.org/bot<TOKEN>/deleteWebhook` once. |
 | "Missing GitHub Secrets: …" | Add the named secret (exact spelling) in Settings → Secrets → Actions. |
 | Sheets `403` / `PERMISSION_DENIED` | Share the Sheet with the service account email as **Editor**, and make sure the Google Sheets API is enabled. |

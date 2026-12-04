@@ -72,6 +72,9 @@ class Settings:
     gemini_model: str = "gemini-flash-lite-latest"
     cf_account_id: str = ""
     cf_api_token: str = ""
+    cf_kv_namespace_id: str = ""   # instant replies: Worker inbox (optional)
+    cf_kv_api_token: str = ""      # defaults to cf_api_token
+    trigger_source: str = ""       # "telegram" when the Worker started this run
     google_service_account_json: str = ""
     sheet_id: str = ""
     meta_page_token: str = ""
@@ -103,6 +106,9 @@ class Settings:
             gemini_model=e("GEMINI_MODEL") or cls.gemini_model,
             cf_account_id=e("CF_ACCOUNT_ID", ""),
             cf_api_token=e("CF_API_TOKEN", ""),
+            cf_kv_namespace_id=e("CF_KV_NAMESPACE_ID", "").strip(),
+            cf_kv_api_token=e("CF_KV_API_TOKEN", "") or e("CF_API_TOKEN", ""),
+            trigger_source=e("TRIGGER_SOURCE", "").strip().lower(),
             google_service_account_json=e("GOOGLE_SERVICE_ACCOUNT_JSON", ""),
             sheet_id=e("SHEET_ID", ""),
             meta_page_token=e("META_PAGE_ACCESS_TOKEN", ""),
