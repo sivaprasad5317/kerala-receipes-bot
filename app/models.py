@@ -1,0 +1,107 @@
+"""Data models: sheet rows and validated Gemini output."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+STATUSES = ("queued", "drafted", "approved", "posting", "posted", "skipped", "failed")
+
+RECIPE_HEADERS = [
+    "id", "recipe_name", "malayalam_name", "notes", "post_date", "status",
+    "ig_caption", "fb_caption", "image_url", "ig_post_url", "fb_post_url",
+    "error", "updated_at",
+    # extra column (additive): kept so "New image" can reuse the prompt
+    "image_prompt",
+]
+
+# \w misses Malayalam vowel signs (combining marks), so include the block explicitly.
+HASHTAG_RE = re.compile(r"(?<![\w#])#[\wഀ-ൿ]+")
+
+
+@dataclass
+class Recipe:
+    id: int | None = None
+    recipe_name: str = ""
+    malayalam_name: str = ""
+    notes: str = ""
+    post_date: str = ""
+    status: str = "queued"
+    ig_caption: str = ""
+    fb_caption: str = ""
+    image_url: str = ""
+    ig_post_url: str = ""
+    fb_post_url: str = ""
+    error: str = ""
+    updated_at: str = ""
+    image_prompt: str = ""
+    row: int = field(default=0, repr=False)  # 1-based sheet row
+
+    @property
+    def label(self) -> str:
+        name = self.recipe_name
+        if self.malayalam_name:
+            name += f" ({self.malayalam_name})"
+        return f"#{self.id} {name}"
+
+
+def count_hashtags(text: str) -> int:
+    return len(HASHTAG_RE.findall(text))
+
+
+def trim_hashtags(text: str, keep: int) -> str:
+    """Drop hashtags after the first `keep`, tidying the leftover spaces."""
+    seen = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal seen
+        seen += 1
+        return m.group(0) if seen <= keep else ""
+
+    out = HASHTAG_RE.sub(repl, text)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    return out.strip()
+
+
+class DraftContent(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    instagram_caption: str = Field(min_length=40, max_length=2600)
+    facebook_caption: str = Field(min_length=80, max_length=6000)
+    image_prompt: str = Field(min_length=20, max_length=1500)
+
+    @field_validator("instagram_caption")
+    @classmethod
+    def _ig(cls, v: str) -> str:
+        if count_hashtags(v) > 20:
+            v = trim_hashtags(v, 20)
+        n = count_hashtags(v)
+        if n < 15:
+            raise ValueError(f"instagram_caption needs 15-20 hashtags, it has {n}")
+        if len(v) > 2200:
+            raise ValueError(f"instagram_caption is {len(v)} characters, must be under 2200")
+        return v
+
+    @field_validator("facebook_caption")
+    @classmethod
+    def _fb(cls, v: str) -> str:
+        return trim_hashtags(v, 6) if count_hashtags(v) > 6 else v
+
+
+class DishSuggestion(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    recipe_name: str = Field(min_length=2, max_length=80)
+    malayalam_name: str = Field(default="", max_length=80)
+    notes: str = Field(default="", max_length=300)
+
+
+def validate_ig_caption(text: str) -> str | None:
+    """Return an error message for a hand-written IG caption, or None if fine."""
+    if len(text) > 2200:
+        return f"Too long: {len(text)} characters (Instagram max is 2,200)."
+    if count_hashtags(text) > 30:
+        return f"Too many hashtags: {count_hashtags(text)} (Instagram max is 30)."
+    return None

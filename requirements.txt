@@ -1,0 +1,7 @@
+requests>=2.31
+gspread>=6.0
+google-auth>=2.25
+Pillow>=10.1
+pydantic>=2.5
+python-dotenv>=1.0
+tzdata>=2024.1
