@@ -73,6 +73,10 @@ class FakeTG:
     def is_from_owner(self, u):
         return self._real.is_from_owner(u)
 
+    def download_file(self, file_id):
+        self.downloaded = file_id
+        return png_bytes((900, 1200), (180, 140, 90))
+
     def answer_callback(self, cid, text=""):
         pass
 

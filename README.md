@@ -6,7 +6,8 @@ controlled from your phone through a Telegram bot.
 - **Page:** [PAGE NAME] · **Instagram:** [@handle]
 - **How it works:** every 15 minutes (6 AM–11 PM IST) GitHub Actions wakes up and:
   1. reads your Telegram commands and button taps,
-  2. drafts just enough posts for your upcoming slots (Gemini writes the captions, Cloudflare FLUX makes the photo),
+  2. drafts just enough posts for your upcoming slots, one per run (Gemini writes English captions,
+     Cloudflare FLUX makes the photo, or you send your own),
   3. posts approved drafts whose slot time has arrived, then replies with the live links.
 - **Your data:** everything lives in one Google Sheet, which you can edit in the Google Sheets phone app.
 
@@ -41,7 +42,7 @@ all keys stay private (keys live in GitHub Secrets, which are never shown in log
 | Service | Free quota | Bot's safe limit | Resets |
 |---|---|---|---|
 | GitHub Actions (public repo) | Unlimited minutes on standard runners | ~68 short runs/day | – |
-| Cloudflare Workers AI (FLUX.1 schnell) | 10,000 neurons/day (one image ≈ 60–100 neurons, approx.) | **20 images/day** | 00:00 UTC = **05:30 IST** |
+| Cloudflare Workers AI (FLUX.1 schnell) | 10,000 neurons/day (one 8-step image ≈ 100 neurons, approx.) | **20 images/day** | 00:00 UTC = **05:30 IST** |
 | Gemini API free tier | Depends on the model. Reported figures range from ~20 requests/day (Flash) to several hundred (Flash-Lite). Check your project's limits in AI Studio. | **15 calls/day** (each retry counts) | Midnight Pacific = **13:30 IST** (12:30 during US summer time) |
 | Google Sheets API | 300 requests/min per project, 60/min per user | A few dozen per run | Every minute |
 | Instagram Content Publishing | 50 API posts per 24h | 4 scheduled/day + your manual extras, hard cap 25/day; skips IG if usage ≥ 45 | Rolling 24h |
@@ -71,7 +72,7 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/next` | Make the next draft right now |
 | `/post 12` | Post #12 at the next free slot |
 | `/post 12 now` | Extra post right away, on top of your 4 daily slots (doesn't use one up; only the 25/day safety cap applies). For a half-posted item, retries only the missing platform |
-| `/editig 12 new caption…` | Replace the Instagram caption (multi-line is fine; max 2,200 chars, 30 hashtags) |
+| `/editig 12 new caption…` | Replace the Instagram caption (multi-line is fine; max 2,200 chars, 5 hashtags) |
 | `/editfb 12 new caption…` | Replace the Facebook caption |
 | `/skip 12` | Skip a recipe |
 | `/limit` · `/limit 4` | Show today's count · set scheduled posts per day (1–25) |
@@ -80,8 +81,32 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/autoapprove on` / `off` | Auto-schedule new drafts without waiting for ✅ |
 | `/status` | Posts today vs limit, next slot, queue, rolled-over, free-tier usage, paused |
 | `/help` | The list |
+| 📷 photo with caption `12` | Use your own photo for recipe #12 (replaces the AI image, keeps the captions) |
+| 📷 photo with caption `Pazham pori` | New post from your photo: adds the dish and writes captions, no AI image |
 
 **Draft buttons:** ✅ Approve · 🖼 New image · ✍️ New caption · ⏭ Skip.
+
+**Captions:** written in plain, warm English and kept within Instagram's rules: a hook under ~110
+characters (Instagram cuts the caption at about 125 with "… more"), 2–4 short lines, a call to action,
+at most **5 hashtags** (Instagram's limit since December 2025), no links. Facebook gets a longer, story-style
+post with ingredients and steps and up to 3 hashtags.
+
+## 🖼 Getting better-looking photos
+
+AI food photos can look "too perfect". Here's what helps, best first:
+
+1. **Use real photos (best, free).** Snap the dish on your phone and send it to the bot (see the 📷 rows
+   above). For full quality, send it as a **file** (📎 → File) rather than a compressed photo. The bot fixes
+   the rotation, crops/pads it to Instagram's 4:5 (1080×1350) and adds your watermark. Real home-cooked
+   photos also do better with a food audience than AI images.
+2. **Tap 🖼 New image** when an AI image looks off: each one is a fresh attempt.
+3. **The bot already pushes for realism:** Gemini describes how the dish really looks and is served,
+   every prompt ends with a "candid phone photo in a Kerala home kitchen, natural light, small
+   imperfections, not CGI" style, and FLUX runs at its highest quality setting (8 steps).
+4. **Other free options, if you want to try later:** Cloudflare's newer FLUX.2 models (klein 4B / 9B)
+   look more realistic, but they use much more of the free daily allowance (for 9B, reportedly only a
+   handful of images a day). I couldn't confirm their request format from here, so they aren't wired in
+   yet. Google's Gemini image models (Nano Banana) need billing, so they're out under the zero-cost rule.
 
 ---
 
@@ -174,20 +199,20 @@ your phone browser's **"Desktop site"** option.
 can commit images. If commits fail with 403, go to **Settings → Actions → General → Workflow permissions**
 and pick **Read and write permissions**.
 
-### 7. Dry run (nothing is posted)
+### 7. Dry run (nothing is published)
 1. **Actions** tab → **Kerala recipes bot** → **Run workflow** → tick **Dry run** → Run.
    (Works in the **GitHub mobile app** too: repo → Actions → the workflow → Run workflow.)
-2. On the first run the bot creates the Sheet tabs. With an empty queue it asks Gemini for a dish and
-   sends you a draft preview marked **[DRY RUN]**: photo + both captions. Nothing is posted, committed or
-   written to the Sheet (except the usage counters, because those calls really happened). A dry run uses
-   about 2–3 Gemini calls and 1–2 images.
-3. Telegram commands are **not** read during a dry run, so they're left for the real run.
+2. A dry run does **everything except publishing to Facebook/Instagram**: it reads your Telegram commands,
+   makes one draft (with an empty queue it asks Gemini for a dish), saves the image, writes the row to the
+   Sheet and sends you the draft marked **[DRY RUN]** with the buttons. If an approved post is due, it
+   tells you "Would post …" instead of posting it. A dry run uses 1–2 Gemini calls and 1 image.
+3. Drafts made in a dry run are real: approve them and the next normal run posts them at their slot.
 
 Want to rehearse with zero API calls? On a computer:
 ```bash
 pip install -r requirements-dev.txt
 python scripts/dry_run_mocked.py   # every API mocked: add → draft → approve → post → dry-run
-pytest                             # 91 tests, all HTTP mocked
+pytest                             # 100 tests, all HTTP mocked
 ```
 
 ### 8. Go live
@@ -213,9 +238,9 @@ pytest                             # 91 tests, all HTTP mocked
 - **Late runs:** if GitHub runs a few minutes late, the slot is still posted (up to 60 min late). Scheduled
   posts count at their slot time, so a 13:00 post that went out at 13:09 doesn't push tomorrow's 13:00
   post back. A slot missed by more than an hour rolls to the next free slot.
-- **No waste:** drafts are only made for free slots in the next 24h, minus drafts already waiting for you
-  (at most 2 per run, so with 4 slots you get 4 drafts within the first two runs). If you don't approve,
-  it doesn't keep generating. Need more? Send `/next`.
+- **No waste:** drafts are only made for free slots in the next 24h, minus drafts already waiting for you,
+  and **one image per run** (so with 4 slots you get 4 drafts over the first hour of runs). If you don't
+  approve, it doesn't keep generating. Need more? Send `/next`.
 - **Never double-posts:** each platform's link is saved as soon as it's live. Retries only do the missing
   platform, and before posting the bot also checks your recent posts for the same caption.
 - **One platform fails?** The other still posts, you get the error on Telegram, and `/post <id> now` retries

@@ -7,7 +7,7 @@ import logging
 from typing import Callable
 
 import requests
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from . import http
 from .config import IMAGE_SIZE, JPEG_QUALITY, STYLE_SUFFIX
@@ -116,8 +116,9 @@ def to_post_jpeg(raw: bytes, watermark: str = "") -> bytes:
     try:
         img = Image.open(io.BytesIO(raw))
         img.load()
+        img = ImageOps.exif_transpose(img)  # phone photos: honour the camera's rotation
     except Exception as exc:
-        raise ImageGenError(f"Model output is not a readable image: {exc}")
+        raise ImageGenError(f"Not a readable image: {exc}")
     img = add_watermark(smart_fit(img), watermark)
     out = io.BytesIO()
     img.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True, progressive=True)

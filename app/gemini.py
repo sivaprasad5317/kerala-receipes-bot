@@ -25,10 +25,11 @@ class GeminiError(Exception):
 
 
 VOICE = """You write for a Kerala recipes page on Instagram and Facebook{page}.
-Audience: Malayalis in Kerala, the rest of India and the Gulf, many of them missing home food.
-Voice: warm, homely, like an amma or chechi chatting in the kitchen. Light Manglish is welcome
-(a few words like "nalla", "adipoli", "chaya", "kazhikkam", "ammede kai"), but never forced,
-never cringe, no over-the-top slang, no emoji spam (2-4 emojis is plenty)."""
+Audience: Malayalis in Kerala, the rest of India and the Gulf, plus anyone who loves Kerala food.
+Language: clear, simple English only. No Manglish or Malayalam sentences. Dish names may stay in their
+usual Kerala form (puttu, appam, avial, payasam), and the Malayalam name in brackets is fine.
+Voice: warm and homely, like a friend sharing a family recipe. Natural, not salesy, no slang,
+no exaggeration, at most 2-3 emojis."""
 
 DRAFT_TASK = """Write a post for this dish.
 Dish: {name}
@@ -42,30 +43,37 @@ Return ONLY a JSON object with exactly these keys:
   "image_prompt": string
 }}
 
-instagram_caption rules:
-- First line is a scroll-stopping hook.
-- Then 3 to 5 short lines about taste, memory or occasion.
-- Then a call to action (save it, tag someone, comment, follow{handle}).
-- Then a blank line and 15 to 20 relevant hashtags (mix of Kerala food, Malayali, dish-specific, Gulf Malayali).
-- Under 2,000 characters in total.
+instagram_caption rules (Instagram's current limits):
+- Line 1 is the hook: under 110 characters, because Instagram cuts the caption at about 125 characters
+  with "... more".
+- Then 2 to 4 short lines about taste, texture, memory or when it's eaten.
+- Then one call to action (save it, share it with someone, comment, follow{handle}).
+- Then a blank line and EXACTLY 5 hashtags, no more (Instagram allows a maximum of 5). Make them specific:
+  the dish, Kerala food, and the occasion or cuisine.
+- No links (they are not clickable on Instagram).
+- 300 to 900 characters in total.
 
 facebook_caption rules:
-- Longer and story-like: a short warm story or memory (2-3 sentences),
-- a short ingredient list (bullet lines),
+- Story-like: a short warm memory or context (2-3 sentences),
+- a short ingredient list (bullet lines with quantities),
 - 4 to 6 numbered steps,
-- a friendly closing question, and at most 3 hashtags.
+- a friendly closing question, then at most 3 hashtags.
 
-image_prompt rules:
-- An authentic Kerala food photograph of this exact dish, served the traditional way
-  (banana leaf, uruli, clay pot / manchatti, steel tumbler, coconut shell ladle where it fits).
-- Natural daylight, overhead or 45-degree angle, close and appetizing.
-- No people, no hands, no text, no letters, no logos.
-- One paragraph, under 600 characters."""
+image_prompt rules (the image must look like a real photo, not AI art):
+- Describe exactly how THIS dish looks in real life: its true colour, texture and consistency,
+  how it is portioned and plated in a Kerala home, and what is usually served with it.
+- Serve it the traditional way only where it fits: banana leaf, steel plate, uruli, clay pot (manchatti),
+  steel tumbler, coconut shell ladle.
+- Mention one simple, believable setting (wooden table, granite kitchen counter, near a window).
+- 45-degree or overhead angle, natural daylight.
+- No people, no hands, no text, no letters, no logos. No props that don't belong in a Kerala home.
+- One paragraph, under 500 characters.
+"""
 
 SUGGEST_TASK = """Suggest ONE classic or much-loved Kerala dish for our next post.
 It must NOT be any of these (already on the page): {existing}
 Prefer variety: rotate between breakfast, curries, seafood, snacks, payasam and festival dishes.
-Return ONLY a JSON object: {{"recipe_name": string (English/Manglish name), "malayalam_name": string (in Malayalam script), "notes": string (one short line: region or occasion)}}"""
+Return ONLY a JSON object: {{"recipe_name": string (the dish name as commonly written in English), "malayalam_name": string (in Malayalam script), "notes": string (one short line: region or occasion)}}"""
 
 
 def _norm(name: str) -> str:

@@ -31,6 +31,9 @@ HELP = f"""🍛 Kerala Recipes bot: commands
 /autoapprove on|off
 /status: limits, next slot, queue, free-tier usage
 
+📷 Your own photo: send a food photo with the recipe number as caption (like 12) to use it
+for that draft, or with a dish name to make a new post from it. Real photos beat AI images.
+
 Replies can take up to ~15 minutes (the bot wakes every 15 min, 6 AM-11 PM IST)."""
 
 RUN_START, RUN_END = time(6, 0), time(23, 0)
@@ -53,7 +56,11 @@ class CommandRouter:
         if "callback_query" in update:
             self.on_callback(update["callback_query"])
             return
-        text = ((update.get("message") or {}).get("text") or "").strip()
+        message = update.get("message") or {}
+        if self._photo_file_id(message):
+            self.on_photo(message)
+            return
+        text = (message.get("text") or "").strip()
         m = re.match(r"^/(\w+)(?:@\w+)?\s*(.*)$", text, re.S)
         if not m:
             self.tg.send("Send /help to see what I can do.")
@@ -250,6 +257,40 @@ class CommandRouter:
             f"Free-tier usage today: {app.usage.summary()}",
             f"Paused: {'yes ⏸' if app.paused else 'no'} · Auto-approve: {'on' if app.auto_approve else 'off'}",
         ])
+
+    # ---- your own photos ----------------------------------------------------
+    @staticmethod
+    def _photo_file_id(message: dict) -> str | None:
+        if message.get("photo"):
+            return message["photo"][-1]["file_id"]  # largest size
+        doc = message.get("document") or {}
+        if str(doc.get("mime_type", "")).startswith("image/"):
+            return doc["file_id"]  # sent as a file: full quality
+        return None
+
+    def on_photo(self, message: dict) -> None:
+        """Photo with caption "12" (use for recipe #12) or a dish name (new recipe)."""
+        caption = (message.get("caption") or "").strip()
+        caption = re.sub(r"^/(photo|add)(@\w+)?\s*", "", caption, flags=re.I).strip()
+        if not caption:
+            self.tg.send("📷 Nice photo! Send it again with a caption: the recipe number (like 12) to use it "
+                         "for that draft, or a dish name (like Puttu and kadala) to make a new post with it.")
+            return
+        m = re.fullmatch(r"#?(\d+)", caption)
+        if m:
+            r, err = self._recipe(m.group(1))
+            if not r:
+                self.tg.send(err)
+                return
+        else:
+            dish, _, notes = caption.partition("|")
+            dish = dish.strip()
+            r = next((x for x in self.store.recipes()
+                      if x.recipe_name.strip().lower() == dish.lower() and x.status not in ("posted", "posting")),
+                     None) or self.store.add(dish, notes=notes.strip())
+        self.tg.send(f"📷 Using your photo for {r.label}…")
+        photo = self.tg.download_file(self._photo_file_id(message))
+        self.app.use_own_photo(r, photo)
 
     # ---- inline buttons -----------------------------------------------------
     def on_callback(self, cq: dict) -> None:

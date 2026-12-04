@@ -70,7 +70,7 @@ def test_gemini_trims_extra_hashtags():
     many = IG_CAPTION + " " + " ".join(f"#extra{i}" for i in range(10))
     responses.post(GEMINI_URL, json=gemini_reply({**GOOD_DRAFT, "instagram_caption": many}))
     out = Gemini("k", "test-model").draft(Recipe(id=1, recipe_name="Puttu"))
-    assert len(re.findall(r"#\w+", out.instagram_caption)) == 20
+    assert len(re.findall(r"#\w+", out.instagram_caption)) == 5  # Instagram's limit
 
 
 @responses.activate
@@ -99,7 +99,7 @@ def test_imagegen_decodes_base64_and_sends_style_suffix():
     raw = ImageGen("acc", "cf-token", steps=6).generate("Appam with stew")
     assert Image.open(io.BytesIO(raw)).size == (1024, 1024)
     body = json.loads(responses.calls[0].request.body)
-    assert body["steps"] == 6 and body["prompt"].startswith("Appam with stew. Authentic Kerala")
+    assert body["steps"] == 6 and body["prompt"].startswith("Appam with stew. Candid, true-to-life photo")
     assert "no hands" in body["prompt"].lower()
     assert responses.calls[0].request.headers["Authorization"] == "Bearer cf-token"
 
@@ -281,3 +281,34 @@ def test_meta_expired_token_message_and_no_token_leak():
 def test_redact():
     s = http.redact("https://x/bot123:ABC/sendMessage?access_token=EAA123&key=zz Bearer abc.def")
     assert "ABC" not in s and "EAA123" not in s and "zz" not in s and "abc.def" not in s
+
+
+# ---- Instagram caption rules & photo download ------------------------------------
+def test_ig_caption_rules():
+    from pydantic import ValidationError
+    from app.models import DraftContent, validate_ig_caption
+    long_hook = "x" * 130 + "\nrest of caption #a #b"
+    with pytest.raises(ValidationError, match="hook"):
+        DraftContent(instagram_caption=long_hook, facebook_caption=FB_CAPTION, image_prompt="a" * 30)
+    with pytest.raises(ValidationError, match="links"):
+        DraftContent(instagram_caption="A good hook line here\nFull recipe at https://example.com today #a", facebook_caption=FB_CAPTION,
+                     image_prompt="a" * 30)
+    assert "allows 5" in validate_ig_caption("hi #a #b #c #d #e #f")
+    assert validate_ig_caption("hi #a #b #c #d #e") is None
+
+
+@responses.activate
+def test_telegram_download_file():
+    responses.post(TG + "getFile", json={"ok": True, "result": {"file_path": "photos/file_1.jpg"}})
+    responses.get("https://api.telegram.org/file/bot1:secret/photos/file_1.jpg", body=b"JPEGDATA")
+    assert Telegram("1:secret", "42").download_file("abc") == b"JPEGDATA"
+
+
+def test_phone_photo_rotation_is_respected():
+    img = Image.new("RGB", (1200, 900), (10, 200, 10))
+    exif = img.getexif()
+    exif[0x0112] = 6  # "rotate 90°": a portrait phone photo stored sideways
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", exif=exif)
+    out = Image.open(io.BytesIO(to_post_jpeg(buf.getvalue())))
+    assert out.size == (1080, 1350)

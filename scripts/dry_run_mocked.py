@@ -6,7 +6,7 @@ intercepted by `responses`, an in-memory Sheet and a fake clock:
   10:00  you send /add and /status; the run drafts 2 posts for today's slots
   10:15  you tap ✅ Approve on draft #1
   13:05  the run posts #1 to Facebook and Instagram and replies with links
-  21:05  same thing for #2, but with --dry-run: nothing is posted
+  21:05  same thing for #2, but with --dry-run: the Sheet and drafts update, nothing is published
 
     python scripts/dry_run_mocked.py
 """
@@ -77,10 +77,10 @@ class World:
             else:
                 dish = re.search(r"Dish: (.+)", prompt).group(1)
                 data = {
-                    "instagram_caption": f"Ee {dish} kandal aarkkaa vellam varathe? 🤤\n"
-                                         "Amma's Sunday special, straight from the kitchen.\n"
-                                         "Soft, hot and full of coconut love.\n"
-                                         "Save it and tag your Gulf chunk who misses this!\n\n" + TAGS,
+                    "instagram_caption": f"One plate of {dish} and you're back in your amma's kitchen. 🤍\n"
+                                         "Soft, steaming and full of fresh coconut.\n"
+                                         "The breakfast every Malayali abroad misses most.\n"
+                                         "Save this and share it with someone who's far from home.\n\n" + TAGS,
                     "facebook_caption": f"Some mornings just smell like home. {dish} on a banana leaf, "
                                         "the whole family around the table...\n\nIngredients:\n- 2 cups rice flour"
                                         "\n- 1 cup grated coconut\n- Salt\n\n1. Wet the flour\n2. Layer with "
@@ -144,7 +144,7 @@ def build(store, clock, dry_run=False) -> App:
     return App(s, store, Telegram(s.telegram_bot_token, s.telegram_chat_id, prefix="[DRY RUN] " if dry_run else ""),
                Gemini(s.gemini_api_key, s.gemini_model, page_name=s.page_name, handle=s.ig_handle),
                ImageGen(s.cf_account_id, s.cf_api_token),
-               LocalStorage(OUT) if dry_run else _RecordingStorage(s),
+               _RecordingStorage(s),
                Meta(s.meta_page_token, s.page_id, s.ig_user_id, s.graph_api_version, poll_interval=0),
                now_fn=clock, dry_run=dry_run)
 
@@ -208,8 +208,7 @@ def simulate(verbose: bool = True) -> dict:
         now["t"] = datetime(2026, 12, 7, 21, 5, tzinfo=IST)
         before = Counter(c.request.method + " " + c.request.url.split("?")[0] for c in rsps.calls
                          if "graph.facebook.com" in c.request.url and c.request.method == "POST")
-        dry_store = SheetStore(store.recipes_ws, store.config_ws, readonly=True)
-        build(dry_store, clock, dry_run=True).run()
+        build(store, clock, dry_run=True).run()  # writes the Sheet, publishes nothing
         after = Counter(c.request.method + " " + c.request.url.split("?")[0] for c in rsps.calls
                         if "graph.facebook.com" in c.request.url and c.request.method == "POST")
         seen = show_new(seen)

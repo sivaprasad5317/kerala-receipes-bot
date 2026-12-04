@@ -24,20 +24,23 @@ DEFAULT_MAX_POSTS = 4
 DEFAULT_SLOTS = "09:00,13:00,16:00,21:00"  # morning, afternoon, evening, night (IST)
 SLOT_GRACE_MINUTES = 60      # a missed slot is still posted if a run happens within this window
 DRAFT_LOOKAHEAD_HOURS = 24   # only draft for slots that fall inside this window
-MAX_DRAFTS_PER_RUN = 2
+MAX_DRAFTS_PER_RUN = 1   # one image per run
 
 # ---- Free-tier safety limits (well below the providers' free quotas) --------
 DEFAULT_GEMINI_DAILY_LIMIT = 15   # lowest reported free Flash quota is ~20 requests/day
-DEFAULT_IMAGE_DAILY_LIMIT = 20    # FLUX schnell uses roughly 60-100 of the 10,000 free neurons/day
+DEFAULT_IMAGE_DAILY_LIMIT = 20    # FLUX schnell at 8 steps is a small part of the 10,000 free neurons/day
 
 IMAGE_SIZE = (1080, 1350)
 JPEG_QUALITY = 90
 
 # Appended to every image prompt so the feed looks consistent.
 STYLE_SUFFIX = (
-    "Authentic Kerala home-style food photography, natural soft window light, warm earthy tones, "
-    "rustic wooden or dark stone surface, shallow depth of field, realistic textures, appetizing, "
-    "magazine quality. No people, no hands, no text, no letters, no watermark, no logos."
+    "Candid, true-to-life photo taken with a good phone camera in a real Kerala home kitchen. "
+    "Soft natural daylight from a side window, realistic colours (not oversaturated), real food textures, "
+    "small natural imperfections like a few crumbs, uneven portions, a slightly worn steel or clay vessel, "
+    "gentle steam if the dish is hot. Shallow depth of field, slightly off-centre composition. "
+    "Not a studio shot, not glossy, not CGI, not a 3D render, not an illustration. "
+    "No people, no hands, no text, no letters, no watermark, no logos."
 )
 
 REQUIRED_FOR = {
@@ -81,7 +84,7 @@ class Settings:
     page_name: str = ""
     ig_handle: str = ""
     watermark: bool = True
-    flux_steps: int = 6
+    flux_steps: int = 8
     gemini_daily_limit: int = DEFAULT_GEMINI_DAILY_LIMIT
     image_daily_limit: int = DEFAULT_IMAGE_DAILY_LIMIT
 
@@ -112,7 +115,7 @@ class Settings:
             page_name=e("PAGE_NAME", ""),
             ig_handle=handle,
             watermark=_bool(e("WATERMARK"), True),
-            flux_steps=max(1, min(8, _int(e("FLUX_STEPS"), 6))),
+            flux_steps=max(1, min(8, _int(e("FLUX_STEPS"), 8))),
             gemini_daily_limit=_int(e("GEMINI_DAILY_LIMIT"), DEFAULT_GEMINI_DAILY_LIMIT),
             image_daily_limit=_int(e("IMAGE_DAILY_LIMIT"), DEFAULT_IMAGE_DAILY_LIMIT),
         )

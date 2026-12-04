@@ -18,7 +18,7 @@ on:
         required: false
         default: ""
       dry_run:
-        description: "Dry run (no posting, no commits, no sheet writes)"
+        description: "Dry run (everything except publishing to Facebook/Instagram)"
         type: boolean
         default: false
 

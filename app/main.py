@@ -3,7 +3,8 @@
     python -m app run              # one cycle: Telegram -> drafts -> due posts
     python -m app generate         # make one draft now
     python -m app post --id 12     # post recipe 12 now (respects the daily limit)
-    add --dry-run to any of them: nothing is posted, committed or written to the Sheet
+    add --dry-run to any of them: everything runs (drafts, images, Sheet, Telegram)
+    except publishing to Facebook/Instagram
 """
 from __future__ import annotations
 
@@ -206,7 +207,9 @@ class App:
         return recipe
 
     def make_image(self, recipe: Recipe, prompt: str) -> tuple[str, bytes]:
-        raw = self.imagegen.generate(prompt)
+        return self._store_image(recipe, self.imagegen.generate(prompt))
+
+    def _store_image(self, recipe: Recipe, raw: bytes) -> tuple[str, bytes]:
         jpeg = to_post_jpeg(raw, self.s.ig_handle if self.s.watermark else "")
         now = self.now()
         suffix = f"-{now:%d%H%M%S}" if recipe.image_url else ""  # new name, so no stale CDN cache
@@ -219,7 +222,7 @@ class App:
         if recipe.status == "approved":
             slot = self.slot_of(recipe)
             head += f"\n✅ Auto-approved: {sch.human_dt(slot, self.now()) if slot else 'no free slot yet'}"
-        buttons = None if self.dry_run else draft_buttons(recipe.id)
+        buttons = draft_buttons(recipe.id)
         self.tg.send_photo(photo or recipe.image_url, head)
         self.tg.send(f"📸 Instagram caption #{recipe.id}:\n\n{recipe.ig_caption}")
         self.tg.send(f"📘 Facebook caption #{recipe.id}:\n\n{recipe.fb_caption}", buttons=buttons)
@@ -230,6 +233,33 @@ class App:
         url, jpeg = self.make_image(recipe, recipe.image_prompt or f"{recipe.recipe_name}, Kerala style")
         self.store.update(recipe, image_url=url)
         self.send_draft(recipe, jpeg)
+
+    def use_own_photo(self, recipe: Recipe, photo: bytes) -> Recipe:
+        """Use a photo you sent on Telegram as the post image (no AI image needed).
+        Writes captions with Gemini if the recipe doesn't have them yet."""
+        missing = [m for m in self.s.missing("drafts") if m not in ("CF_ACCOUNT_ID", "CF_API_TOKEN")]
+        if missing:
+            raise ConfigMissing(f"Missing GitHub Secrets: {', '.join(missing)}")
+        if recipe.status in ("posted", "posting"):
+            raise ValueError(f"{recipe.label} is already posted.")
+        changes: dict = {"error": ""}
+        content = None
+        if not recipe.ig_caption:
+            self._ensure_quota("gemini")
+            content = self.gemini.draft(recipe)
+        url, jpeg = self._store_image(recipe, photo)
+        changes["image_url"] = url
+        if content:
+            changes.update(ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
+                           image_prompt=content.image_prompt, post_date="",
+                           status="approved" if self.auto_approve else "drafted")
+        elif recipe.status in ("queued", "failed", "skipped"):
+            changes.update(status="approved" if self.auto_approve else "drafted", post_date="")
+        self.store.update(recipe, **changes)
+        if recipe.status == "approved":
+            self.sync_schedule()
+        self.send_draft(recipe, jpeg)
+        return recipe
 
     def regenerate_caption(self, recipe: Recipe) -> None:
         self.require("drafts")
@@ -328,7 +358,7 @@ class App:
 
     # ---- Telegram -----------------------------------------------------------
     def handle_updates(self) -> int:
-        if self.dry_run or not self.tg.enabled:
+        if not self.tg.enabled:
             return 0
         try:
             offset = int(self.store.config("telegram_update_offset", "0") or 0)
@@ -384,16 +414,16 @@ def build_app(settings: Settings, dry_run: bool = False) -> App:
     from .imagegen import ImageGen
     from .meta import Meta
     from .sheets import SheetStore
-    from .storage import GitHubStorage, LocalStorage
+    from .storage import GitHubStorage
     from .telegram_bot import Telegram
 
-    store = SheetStore.from_service_account(settings.service_account_info(), settings.sheet_id, readonly=dry_run)
+    # A dry run does everything (drafts, images, Sheet, Telegram) except publishing to Facebook/Instagram.
+    store = SheetStore.from_service_account(settings.service_account_info(), settings.sheet_id)
     tg = Telegram(settings.telegram_bot_token, settings.telegram_chat_id, prefix="[DRY RUN] " if dry_run else "")
     gemini = Gemini(settings.gemini_api_key, settings.gemini_model, page_name=settings.page_name,
                     handle=settings.ig_handle)
     imagegen = ImageGen(settings.cf_account_id, settings.cf_api_token, steps=settings.flux_steps)
-    storage = LocalStorage() if dry_run else GitHubStorage(settings.github_token, settings.github_repository,
-                                                           settings.github_branch)
+    storage = GitHubStorage(settings.github_token, settings.github_repository, settings.github_branch)
     meta = Meta(settings.meta_page_token, settings.page_id, settings.ig_user_id, settings.graph_api_version)
     return App(settings, store, tg, gemini, imagegen, storage, meta, dry_run=dry_run)
 
@@ -403,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name, helptext in (("run", "one full cycle"), ("generate", "create one draft now")):
         p = sub.add_parser(name, help=helptext)
-        p.add_argument("--dry-run", action="store_true", help="no posting, no commits, no sheet writes")
+        p.add_argument("--dry-run", action="store_true", help="do everything except publish to Facebook/Instagram")
     p = sub.add_parser("post", help="post one recipe now")
     p.add_argument("--id", type=int, required=True)
     p.add_argument("--dry-run", action="store_true")
@@ -416,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("Missing required secrets: %s (see README, step 6)", ", ".join(missing))
         return 2
     if args.dry_run:
-        log.info("DRY RUN: nothing will be posted, committed or written to the Sheet")
+        log.info("DRY RUN: drafts, images and the Sheet are updated; nothing is published to Facebook/Instagram")
     try:
         app = build_app(settings, dry_run=args.dry_run)
     except Exception as exc:

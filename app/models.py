@@ -17,6 +17,13 @@ RECIPE_HEADERS = [
 ]
 
 # \w misses Malayalam vowel signs (combining marks), so include the block explicitly.
+# Instagram rules (Dec 2025): max 5 hashtags per post, 2,200 characters, ~125 characters
+# shown before "more". Captions are generated within these limits.
+IG_MAX_HASHTAGS = 5
+IG_MAX_CHARS = 2200
+IG_HOOK_CHARS = 125
+FB_MAX_HASHTAGS = 3
+
 HASHTAG_RE = re.compile(r"(?<![\w#])#[\wഀ-ൿ]+")
 
 
@@ -75,19 +82,22 @@ class DraftContent(BaseModel):
     @field_validator("instagram_caption")
     @classmethod
     def _ig(cls, v: str) -> str:
-        if count_hashtags(v) > 20:
-            v = trim_hashtags(v, 20)
-        n = count_hashtags(v)
-        if n < 15:
-            raise ValueError(f"instagram_caption needs 15-20 hashtags, it has {n}")
-        if len(v) > 2200:
-            raise ValueError(f"instagram_caption is {len(v)} characters, must be under 2200")
+        if count_hashtags(v) > IG_MAX_HASHTAGS:  # trim instead of wasting a retry
+            v = trim_hashtags(v, IG_MAX_HASHTAGS)
+        if len(v) > IG_MAX_CHARS:
+            raise ValueError(f"instagram_caption is {len(v)} characters, must be under {IG_MAX_CHARS}")
+        hook = v.splitlines()[0] if v else ""
+        if len(hook) > IG_HOOK_CHARS:
+            raise ValueError(f"the first line (hook) is {len(hook)} characters, keep it under {IG_HOOK_CHARS} "
+                             "so it shows before Instagram's 'more'")
+        if re.search(r"https?://", v):
+            raise ValueError("instagram_caption must not contain links (they aren't clickable on Instagram)")
         return v
 
     @field_validator("facebook_caption")
     @classmethod
     def _fb(cls, v: str) -> str:
-        return trim_hashtags(v, 6) if count_hashtags(v) > 6 else v
+        return trim_hashtags(v, FB_MAX_HASHTAGS) if count_hashtags(v) > FB_MAX_HASHTAGS else v
 
 
 class DishSuggestion(BaseModel):
@@ -100,8 +110,8 @@ class DishSuggestion(BaseModel):
 
 def validate_ig_caption(text: str) -> str | None:
     """Return an error message for a hand-written IG caption, or None if fine."""
-    if len(text) > 2200:
+    if len(text) > IG_MAX_CHARS:
         return f"Too long: {len(text)} characters (Instagram max is 2,200)."
-    if count_hashtags(text) > 30:
-        return f"Too many hashtags: {count_hashtags(text)} (Instagram max is 30)."
+    if count_hashtags(text) > IG_MAX_HASHTAGS:
+        return f"Too many hashtags: {count_hashtags(text)} (Instagram allows {IG_MAX_HASHTAGS})."
     return None

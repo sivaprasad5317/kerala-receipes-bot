@@ -76,6 +76,15 @@ class Telegram:
         msg = update.get("message") or {}
         return str(msg.get("chat", {}).get("id")) == self.chat_id
 
+    def download_file(self, file_id: str) -> bytes:
+        """Download a photo you sent (Bot API limit: 20 MB)."""
+        info = self._call("getFile", {"file_id": file_id})
+        url = f"https://api.telegram.org/file/bot{self.token}/{info['file_path']}"
+        resp = http.request(self.session, "GET", url, timeout=120)
+        if resp.status_code != 200:
+            raise TelegramError(f"Could not download the photo (HTTP {resp.status_code})")
+        return resp.content
+
     # ---- sending ------------------------------------------------------------
     def send(self, text: str, buttons: list[list[dict]] | None = None) -> int | None:
         if not self.enabled:

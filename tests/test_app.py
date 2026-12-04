@@ -20,6 +20,8 @@ def test_only_drafts_enough_for_upcoming_slots():
     app, _ = make_app(dt(7, 10))
     queue(app, "Puttu", "Appam", "Avial", "Sambar")
     app.run()
+    assert len(app.store.by_status("drafted")) == 1 and app.imagegen.calls == 1  # one image per run
+    app.run()
     assert len(app.store.by_status("drafted")) == 2   # 13:00 + 19:30 today
     assert app.gemini.drafts == 2 and app.imagegen.calls == 2
     app.run()  # still waiting for approval: nothing new, nothing wasted
@@ -206,17 +208,14 @@ def test_default_four_slots_a_day():
                      "2026-12-08 09:00", "2026-12-08 13:00"]
 
 
-def test_default_drafts_fill_upcoming_slots_two_per_run():
+def test_default_drafts_fill_upcoming_slots_one_per_run():
     app, clock = make_app(dt(7, 7), slots=None, limit=None)
     queue(app, *[f"Dish {i}" for i in range(8)])
-    app.run()
-    assert len(app.store.by_status("drafted")) == 2  # max 2 per run
-    clock.now = dt(7, 7, 15)
-    app.run()
-    assert len(app.store.by_status("drafted")) == 4  # one per slot today, then it stops
-    clock.now = dt(7, 7, 30)
-    app.run()
-    assert app.gemini.drafts == 4
+    runs = [dt(7, 7, 0), dt(7, 7, 15), dt(7, 7, 30), dt(7, 7, 45), dt(7, 8, 0), dt(7, 8, 15)]
+    for i, when in enumerate(runs):
+        clock.now = when
+        app.run()
+        assert app.imagegen.calls == min(i + 1, 4)  # one image per run, stops at 4 (one per slot)
 
 
 def test_stuck_posting_is_flagged_not_retried():
@@ -235,7 +234,17 @@ def test_dry_run_posts_nothing():
     clock.now = dt(7, 13, 2)
     app.run()
     assert app.meta.ig_posts == [] and app.meta.fb_posts == []
-    assert app.tg.sent[-1][1] is None  # no buttons in dry-run previews
+    assert "Would post #1" in app.tg.texts
+    assert app.store.get(1).status == "approved"  # still waiting for a real run
+
+
+def test_dry_run_still_writes_drafts_to_the_sheet_and_reads_commands():
+    app, clock = make_app(dt(7, 10), dry_run=True)
+    app.tg.updates = [msg(1, "/add Puttu")]
+    app.run()
+    r = app.store.get(1)
+    assert r.status == "drafted" and r.image_url and r.ig_caption
+    assert app.tg.sent[-1][1]  # buttons included, so you can approve it
 
 
 # ---- telegram plumbing ----------------------------------------------------------
