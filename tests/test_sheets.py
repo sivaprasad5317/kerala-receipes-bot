@@ -11,7 +11,7 @@ from app.sheets import FakeWorksheet, SheetStore
 def test_creates_headers_and_default_config():
     store = SheetStore(FakeWorksheet(), FakeWorksheet())
     assert store.recipes_ws.rows[0] == RECIPE_HEADERS
-    assert store.config("max_posts_per_day") == "2" and store.config("post_slots") == "13:00,19:30"
+    assert store.config("max_posts_per_day") == "4" and store.config("post_slots") == "09:00,13:00,16:00,21:00"
     keys = [r[0] for r in store.config_ws.rows[1:]]
     assert "telegram_update_offset" in keys and "paused" in keys and "auto_approve" in keys
 

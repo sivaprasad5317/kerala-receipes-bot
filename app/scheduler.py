@@ -8,6 +8,8 @@ How it works
 - A slot is skipped if posting there would put more than the daily limit into
   the 24 hours ending at that slot. Items that don't fit today simply land in
   the next day's slots: that's the rollover.
+- The daily limit covers scheduled slot posts. Manual "/post <id> now" posts are
+  extra: they don't use up a slot, and only count toward the hard cap of 25.
 - Scheduled posts are logged at their slot time, so normal GitHub cron delays
   (a 13:00 post going out at 13:09) don't push tomorrow's 13:00 post back.
 """
@@ -105,11 +107,14 @@ def assign_slots(
     max_per_day: int,
     grace: timedelta = timedelta(minutes=SLOT_GRACE_MINUTES),
     horizon_days: int = 30,
+    other_times: Sequence[datetime] = (),
 ) -> list[datetime]:
     """Return up to n_items slot datetimes, earliest first.
 
     Includes recently-passed slots (within `grace`) that nothing was posted in,
-    so a slightly late cron run still posts them.
+    so a slightly late cron run still posts them. `posted_times` are scheduled
+    posts (they use up slots and the daily limit); `other_times` are manual posts,
+    which only count toward the hard cap.
     """
     if n_items <= 0 or not slots:
         return []
@@ -124,6 +129,8 @@ def assign_slots(
         at = max(dt, now)
         if rolling_count(events, at) >= limit:
             continue  # full: roll over to a later slot
+        if rolling_count(list(events) + list(other_times), at) >= HARD_DAILY_CAP:
+            continue  # safety cap across manual + scheduled posts
         events.append(dt if dt <= now else at)
         result.append(dt)
     return result
@@ -147,10 +154,28 @@ def next_time_allowed(posted_times: Sequence[datetime], now: datetime, max_per_d
     return inside[len(inside) - limit] + WINDOW + timedelta(minutes=1)
 
 
+MANUAL_TAG = " manual"
+
+
+def parse_post_log_entries(text: str) -> list[tuple[datetime, bool]]:
+    """Entries are 'YYYY-MM-DD HH:MM' (scheduled) or 'YYYY-MM-DD HH:MM manual'."""
+    out = []
+    for part in (text or "").split(","):
+        part = part.strip()
+        manual = part.endswith(MANUAL_TAG.strip()) and part != MANUAL_TAG.strip()
+        dt = parse_dt(part[: -len(MANUAL_TAG.strip())] if manual else part)
+        if dt:
+            out.append((dt, manual))
+    return out
+
+
 def parse_post_log(text: str) -> list[datetime]:
-    return [dt for dt in (parse_dt(p) for p in (text or "").split(",")) if dt]
+    """All post times, scheduled and manual."""
+    return [dt for dt, _ in parse_post_log_entries(text)]
 
 
-def format_post_log(times: Iterable[datetime], now: datetime, keep_hours: int = 48) -> str:
+def format_post_log(entries: Iterable, now: datetime, keep_hours: int = 48) -> str:
+    """Accepts datetimes (scheduled) or (datetime, manual) pairs."""
     cutoff = now - timedelta(hours=keep_hours)
-    return ",".join(fmt_dt(t) for t in sorted(times) if t > cutoff)
+    pairs = [e if isinstance(e, tuple) else (e, False) for e in entries]
+    return ",".join(fmt_dt(t) + (MANUAL_TAG if m else "") for t, m in sorted(pairs) if t > cutoff)

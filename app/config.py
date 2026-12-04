@@ -20,8 +20,8 @@ UTC = ZoneInfo("UTC")  # Cloudflare Workers AI free allocation resets at 00:00 U
 # ---- Posting safety ---------------------------------------------------------
 HARD_DAILY_CAP = 25          # never more than this per rolling 24h, whatever /limit says
 IG_QUOTA_MARGIN = 5          # skip IG publish when usage is within this many of Meta's quota
-DEFAULT_MAX_POSTS = 2
-DEFAULT_SLOTS = "13:00,19:30"
+DEFAULT_MAX_POSTS = 4
+DEFAULT_SLOTS = "09:00,13:00,16:00,21:00"  # morning, afternoon, evening, night (IST)
 SLOT_GRACE_MINUTES = 60      # a missed slot is still posted if a run happens within this window
 DRAFT_LOOKAHEAD_HOURS = 24   # only draft for slots that fall inside this window
 MAX_DRAFTS_PER_RUN = 2

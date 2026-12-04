@@ -21,12 +21,12 @@ HELP = f"""🍛 Kerala Recipes bot: commands
 /queue: upcoming, rolled-over and waiting items
 /next: make the next draft now
 /post <id>: post at the next free slot
-/post <id> now: post right away (daily limit still applies)
+/post <id> now: extra post right away (doesn't use a daily slot)
 /editig <id> <text>: replace the Instagram caption
 /editfb <id> <text>: replace the Facebook caption
 /skip <id>: skip a recipe
-/limit: show today's count · /limit 3: set posts per day (1-{HARD_DAILY_CAP})
-/slots: show times · /slots 13:00,19:30: set posting times (IST)
+/limit: show today's count · /limit 4: set scheduled posts per day (1-{HARD_DAILY_CAP})
+/slots: show times · /slots 09:00,13:00,16:00,21:00: set posting times (IST)
 /pause · /resume
 /autoapprove on|off
 /status: limits, next slot, queue, free-tier usage
@@ -182,14 +182,16 @@ class CommandRouter:
 
     def cmd_limit(self, rest: str) -> str:
         app, now = self.app, self.app.now()
-        count = sch.rolling_count(app.posted_times(), now)
+        count = sch.rolling_count(app.scheduled_times(), now)
+        manual = sch.rolling_count(app.manual_times(), now)
+        extra = f" (+{manual} manual)" if manual else ""
         if not rest:
-            return f"📊 Limit: {app.max_posts} posts/day. Posted in the last 24h: {count}."
+            return f"📊 Limit: {app.max_posts} scheduled posts/day. Last 24h: {count}{extra}."
         if not rest.isdigit() or not 1 <= int(rest) <= HARD_DAILY_CAP:
             return f"Give a number from 1 to {HARD_DAILY_CAP}, like /limit 3"
         self.store.set_config("max_posts_per_day", int(rest))
         app.sync_schedule()
-        msg = f"✅ Limit set to {rest} posts/day. Posted in the last 24h: {count}."
+        msg = f"✅ Limit set to {rest} scheduled posts/day. Last 24h: {count}{extra}."
         if int(rest) > len(app.slots):
             msg += (f"\nNote: you have {len(app.slots)} slot(s) a day, so add times with /slots "
                     f"to actually post {rest}/day.")
@@ -231,12 +233,14 @@ class CommandRouter:
     def cmd_status(self, rest: str) -> str:
         app, now = self.app, self.app.now()
         plan = app.plan()
-        posted = sch.rolling_count(app.posted_times(), now)
+        posted = sch.rolling_count(app.scheduled_times(), now)
+        manual = sch.rolling_count(app.manual_times(), now)
         rolled = sum(1 for _, dt in plan if dt and dt.date() > now.date())
         next_post = next((dt for _, dt in plan if dt), None)
         return "\n".join([
             f"📊 Status ({now:%a %d %b, %H:%M} IST)",
-            f"Posts in last 24h: {posted}/{app.max_posts} (hard cap {HARD_DAILY_CAP})",
+            f"Scheduled posts in last 24h: {posted}/{app.max_posts} · manual extras: {manual} "
+            f"(hard cap {HARD_DAILY_CAP} total)",
             f"Next scheduled post: {self._when(next_post) if next_post else 'nothing approved'}",
             f"Next free slot: {self._when(app.next_free_slot())}",
             f"Slots: {sch.format_slots(app.slots)} IST",

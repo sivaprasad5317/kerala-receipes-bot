@@ -24,7 +24,7 @@ def test_add_with_notes_and_duplicate():
 
 def test_limit_show_set_and_validate():
     app, _ = make_app(dt(7, 10))
-    assert "2 posts/day" in run_cmd(app, "/limit")
+    assert "2 scheduled posts/day" in run_cmd(app, "/limit")
     assert "Limit set to 3" in run_cmd(app, "/limit 3")
     assert "add times with /slots" in app.tg.texts
     assert app.store.config("max_posts_per_day") == "3"
@@ -88,7 +88,7 @@ def test_skip_and_queue_and_status():
     q = run_cmd(app, "/queue")
     assert "posting today" in q and "Rolled over" in q and "#3 C: tomorrow 13:00" in q
     s = run_cmd(app, "/status")
-    assert "Posts in last 24h: 0/2" in s and "Rolled over to later days: 1" in s
+    assert "Scheduled posts in last 24h: 0/2 · manual extras: 0" in s and "Rolled over to later days: 1" in s
     assert "Gemini calls 4/15" in s and "Images 4/20" in s and "Paused: no" in s
 
 

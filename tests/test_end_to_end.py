@@ -18,10 +18,10 @@ def test_full_flow_with_mocked_apis():
     assert rows[2][2] == "approved"  # dry run did not change it
     assert r["post_log"] == "2026-12-07 13:00"
     assert r["graph_posts_during_dry_run"] == 0
-    # Gemini's counter resets at midnight Pacific (13:30 IST), so only the 19:35 calls show; images reset 05:30 IST
-    assert r["gemini_calls"] == "2" and r["images"] == "4"
+    # Gemini's counter resets at midnight Pacific (13:30 IST), so only the 21:05 calls show; images reset 05:30 IST
+    assert r["gemini_calls"] == "2" and r["images"] == "6"
     out = "\n".join(r["telegram_out"])
-    assert "Queued #1" in out and "Posts in last 24h: 0/2" in out
+    assert "Queued #1" in out and "Scheduled posts in last 24h: 0/4" in out
     assert "Approved #1" in out and "🎉 Posted" in out
     assert "/pause" not in out and "Paused ⏸" not in out  # stranger ignored
     assert "[DRY RUN] Would post #2 Kappa and Meen Curry" in out

@@ -6,7 +6,7 @@ intercepted by `responses`, an in-memory Sheet and a fake clock:
   10:00  you send /add and /status; the run drafts 2 posts for today's slots
   10:15  you tap ✅ Approve on draft #1
   13:05  the run posts #1 to Facebook and Instagram and replies with links
-  19:35  same thing, but with --dry-run: nothing is posted
+  21:05  same thing for #2, but with --dry-run: nothing is posted
 
     python scripts/dry_run_mocked.py
 """
@@ -68,7 +68,9 @@ class World:
             prompt = json.loads(req.body)["contents"][0]["parts"][0]["text"]
             if "Suggest ONE" in prompt:
                 ideas = [("Kappa and Meen Curry", "കപ്പയും മീൻ കറിയും"), ("Avial", "അവിയൽ"),
-                         ("Pazham Pori", "പഴം പൊരി"), ("Palada Payasam", "പാലട പായസം")]
+                         ("Pazham Pori", "പഴം പൊരി"), ("Palada Payasam", "പാലട പായസം"),
+                         ("Appam and Stew", "അപ്പവും സ്റ്റൂവും"), ("Erissery", "എരിശ്ശേരി"),
+                         ("Unniyappam", "ഉണ്ണിയപ്പം"), ("Karimeen Pollichathu", "കരിമീൻ പൊള്ളിച്ചത്")]
                 taken = prompt.split("must NOT be any of these (already on the page):")[1].split("\n")[0]
                 name, ml = next(i for i in ideas if i[0] not in taken)
                 data = {"recipe_name": name, "malayalam_name": ml, "notes": "a Kerala favourite"}
@@ -201,9 +203,9 @@ def simulate(verbose: bool = True) -> dict:
         rc3 = build(store, clock).run()
         seen = show_new(seen)
 
-        say("19:35 IST  #2 approved, but this run uses --dry-run")
+        say("21:05 IST  #2 approved, but this run uses --dry-run")
         store.update(store.get(2), status="approved")
-        now["t"] = datetime(2026, 12, 7, 19, 35, tzinfo=IST)
+        now["t"] = datetime(2026, 12, 7, 21, 5, tzinfo=IST)
         before = Counter(c.request.method + " " + c.request.url.split("?")[0] for c in rsps.calls
                          if "graph.facebook.com" in c.request.url and c.request.method == "POST")
         dry_store = SheetStore(store.recipes_ws, store.config_ws, readonly=True)

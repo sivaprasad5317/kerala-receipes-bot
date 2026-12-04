@@ -165,24 +165,58 @@ def test_instagram_skipped_when_publishing_quota_near():
     assert "quota" in r.error
 
 
-def test_post_now_respects_rolling_limit():
-    app, clock = make_app(dt(7, 10))
-    app.store.set_config("post_log", "2026-12-07 08:00,2026-12-07 09:00")
+def test_post_now_goes_out_even_when_daily_slots_are_full():
+    app, clock = make_app(dt(7, 20))
+    app.store.set_config("post_log", "2026-12-07 13:00,2026-12-07 19:30")  # 2/2 scheduled done
     draft_and_approve(app, 1)
     app.tg.updates = [msg(1, "/post 1 now")]
     app.handle_updates()
-    assert "Daily limit reached" in app.tg.texts and "tomorrow 08:01" in app.tg.texts
-    assert app.meta.ig_posts == []
+    assert len(app.meta.ig_posts) == 1 and "🎉 Posted" in app.tg.texts
+    assert app.store.config("post_log").endswith("2026-12-07 20:00 manual")
 
 
-def test_post_now_counts_toward_limit_for_slots():
+def test_post_now_stops_at_hard_cap():
+    app, clock = make_app(dt(7, 23))
+    times = [f"2026-12-07 {6 + i // 2:02d}:{30 * (i % 2):02d} manual" for i in range(25)]  # 06:00..18:00
+    app.store.set_config("post_log", ",".join(times))
+    assert len(app.posted_times()) == 25
+    draft_and_approve(app, 1)
+    app.tg.updates = [msg(1, "/post 1 now")]
+    app.handle_updates()
+    assert "Safety cap reached" in app.tg.texts and app.meta.ig_posts == []
+
+
+def test_manual_posts_do_not_take_daily_slots():
     app, clock = make_app(dt(7, 10))
     draft_and_approve(app, 3)
     app.tg.updates = [msg(1, "/post 3 now")]
     app.handle_updates()
     assert len(app.meta.ig_posts) == 1
     plan = {r.id: d for r, d in app.sync_schedule()}
-    assert plan[1] == dt(7, 13) and plan[2] == dt(8, 13)  # 19:30 slot is used up by the manual post
+    assert plan[1] == dt(7, 13) and plan[2] == dt(7, 19, 30)  # both slots still free today
+    assert "manual extras: 1" in (app.router.cmd_status("") or "")
+
+
+def test_default_four_slots_a_day():
+    app, clock = make_app(dt(7, 7), slots=None, limit=None)
+    assert app.max_posts == 4
+    draft_and_approve(app, 6)
+    dates = sorted(r.post_date for r in app.store.by_status("approved"))
+    assert dates == ["2026-12-07 09:00", "2026-12-07 13:00", "2026-12-07 16:00", "2026-12-07 21:00",
+                     "2026-12-08 09:00", "2026-12-08 13:00"]
+
+
+def test_default_drafts_fill_upcoming_slots_two_per_run():
+    app, clock = make_app(dt(7, 7), slots=None, limit=None)
+    queue(app, *[f"Dish {i}" for i in range(8)])
+    app.run()
+    assert len(app.store.by_status("drafted")) == 2  # max 2 per run
+    clock.now = dt(7, 7, 15)
+    app.run()
+    assert len(app.store.by_status("drafted")) == 4  # one per slot today, then it stops
+    clock.now = dt(7, 7, 30)
+    app.run()
+    assert app.gemini.drafts == 4
 
 
 def test_stuck_posting_is_flagged_not_retried():

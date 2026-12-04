@@ -148,9 +148,15 @@ class FakeMeta:
         return f"https://instagram.com/p/{len(self.ig_posts)}"
 
 
-def make_app(now: datetime, settings: Settings | None = None, dry_run=False):
+def make_app(now: datetime, settings: Settings | None = None, dry_run=False,
+             slots: str | None = "13:00,19:30", limit: int | None = 2):
+    """Logic tests pin a simple 2-slot day; pass slots=None, limit=None for the real defaults."""
     clock = Clock(now)
     store = SheetStore.in_memory()
+    if slots is not None:
+        store.set_config("post_slots", slots)
+    if limit is not None:
+        store.set_config("max_posts_per_day", limit)
     app = App(settings or full_settings(), store, FakeTG(), FakeGemini(), FakeImageGen(), FakeStorage(),
               FakeMeta(), now_fn=clock, dry_run=dry_run)
     return app, clock

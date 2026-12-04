@@ -44,7 +44,7 @@ all keys stay private (keys live in GitHub Secrets, which are never shown in log
 | Cloudflare Workers AI (FLUX.1 schnell) | 10,000 neurons/day (one image ≈ 60–100 neurons, approx.) | **20 images/day** | 00:00 UTC = **05:30 IST** |
 | Gemini API free tier | Depends on the model. Reported figures range from ~20 requests/day (Flash) to several hundred (Flash-Lite). Check your project's limits in AI Studio. | **15 calls/day** (each retry counts) | Midnight Pacific = **13:30 IST** (12:30 during US summer time) |
 | Google Sheets API | 300 requests/min per project, 60/min per user | A few dozen per run | Every minute |
-| Instagram Content Publishing | 50 API posts per 24h | Hard cap 25/day; skips IG if usage ≥ 45 | Rolling 24h |
+| Instagram Content Publishing | 50 API posts per 24h | 4 scheduled/day + your manual extras, hard cap 25/day; skips IG if usage ≥ 45 | Rolling 24h |
 | Telegram Bot API | Free | – | – |
 | GitHub repo size | ~1 GB recommended | Images are ~300–500 KB each (~2/day ≈ 300 MB/year) | – |
 
@@ -70,12 +70,12 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/queue` | Approved (today), rolled-over, drafts waiting, queued recipes |
 | `/next` | Make the next draft right now |
 | `/post 12` | Post #12 at the next free slot |
-| `/post 12 now` | Post #12 immediately (daily limit still applies). For a half-posted item, retries only the missing platform |
+| `/post 12 now` | Extra post right away, on top of your 4 daily slots (doesn't use one up; only the 25/day safety cap applies). For a half-posted item, retries only the missing platform |
 | `/editig 12 new caption…` | Replace the Instagram caption (multi-line is fine; max 2,200 chars, 30 hashtags) |
 | `/editfb 12 new caption…` | Replace the Facebook caption |
 | `/skip 12` | Skip a recipe |
-| `/limit` · `/limit 3` | Show today's count · set posts per day (1–25) |
-| `/slots` · `/slots 13:00,19:30` | Show · set posting times (IST, 24-hour, between 06:00 and 23:00) |
+| `/limit` · `/limit 4` | Show today's count · set scheduled posts per day (1–25) |
+| `/slots` · `/slots 09:00,13:00,16:00,21:00` | Show · set posting times (IST, 24-hour, between 06:00 and 23:00) |
 | `/pause` · `/resume` | Stop/restart drafts and scheduled posts (`/post 12 now` still works) |
 | `/autoapprove on` / `off` | Auto-schedule new drafts without waiting for ✅ |
 | `/status` | Posts today vs limit, next slot, queue, rolled-over, free-tier usage, paused |
@@ -187,7 +187,7 @@ Want to rehearse with zero API calls? On a computer:
 ```bash
 pip install -r requirements-dev.txt
 python scripts/dry_run_mocked.py   # every API mocked: add → draft → approve → post → dry-run
-pytest                             # 88 tests, all HTTP mocked
+pytest                             # 91 tests, all HTTP mocked
 ```
 
 ### 8. Go live
@@ -200,17 +200,22 @@ pytest                             # 88 tests, all HTTP mocked
 
 ## 📅 How scheduling works
 
-- **Slots:** `post_slots` (default `13:00,19:30` IST). Approved items post at the next free slot.
-- **Daily limit:** `max_posts_per_day` (default 2) is enforced as a **rolling 24 hours**, counting
-  scheduled *and* manual (`/post … now`) posts. A hard cap of **25** is built into the code (Instagram's API
-  limit is 50), and before every Instagram publish the bot checks `content_publishing_limit` and skips IG
-  (still posting FB) if usage is near the quota.
+- **Slots:** `post_slots` (default **`09:00,13:00,16:00,21:00`** IST: morning, afternoon, evening, night).
+  Approved items post at the next free slot.
+- **Daily limit:** `max_posts_per_day` (default **4**) covers the scheduled slot posts, enforced as a
+  **rolling 24 hours**.
+- **Anything extra is on command:** `/post <id> now` posts right away, on top of the 4 slots. It doesn't use
+  up a slot or push the scheduled posts back. The only limit on extras is a hard cap of **25 posts in 24h**
+  (scheduled + manual together) built into the code; Instagram's API limit is 50. Before every Instagram
+  publish the bot also checks `content_publishing_limit` and skips IG (still posting FB) if usage is near
+  the quota.
 - **Rollover:** extra approved posts move to the next day's slots automatically (`/queue` shows them).
 - **Late runs:** if GitHub runs a few minutes late, the slot is still posted (up to 60 min late). Scheduled
   posts count at their slot time, so a 13:00 post that went out at 13:09 doesn't push tomorrow's 13:00
   post back. A slot missed by more than an hour rolls to the next free slot.
-- **No waste:** drafts are only made for free slots in the next 24h, minus drafts already waiting for you.
-  If you don't approve, it doesn't keep generating.
+- **No waste:** drafts are only made for free slots in the next 24h, minus drafts already waiting for you
+  (at most 2 per run, so with 4 slots you get 4 drafts within the first two runs). If you don't approve,
+  it doesn't keep generating. Need more? Send `/next`.
 - **Never double-posts:** each platform's link is saved as soon as it's live. Retries only do the missing
   platform, and before posting the bot also checks your recent posts for the same caption.
 - **One platform fails?** The other still posts, you get the error on Telegram, and `/post <id> now` retries
@@ -232,11 +237,11 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
 
 | Key | Meaning |
 |---|---|
-| `max_posts_per_day` | 1–25 (same as `/limit`) |
-| `post_slots` | e.g. `13:00,19:30` |
+| `max_posts_per_day` | scheduled posts per day, 1–25 (default 4, same as `/limit`) |
+| `post_slots` | default `09:00,13:00,16:00,21:00` |
 | `paused`, `auto_approve` | `true` / `false` |
 | `telegram_update_offset` | bot bookkeeping, don't edit |
-| `post_log` | times of recent posts (rolling counter), don't edit |
+| `post_log` | times of recent posts (rolling counter; manual ones end in `manual`), don't edit |
 | `gemini_calls`, `gemini_day`, `images`, `images_day` | today's free-tier usage counters |
 | `alerts_sent` | stops the same alert repeating, don't edit |
 

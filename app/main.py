@@ -113,18 +113,33 @@ class App:
             log.error("Could not send Telegram alert: %s", redact(exc))
 
     # ---- posting log & schedule ---------------------------------------------
-    def posted_times(self) -> list[datetime]:
-        return sch.parse_post_log(self.store.config("post_log", ""))
+    def _post_entries(self) -> list[tuple[datetime, bool]]:
+        return sch.parse_post_log_entries(self.store.config("post_log", ""))
 
-    def record_post(self, at: datetime) -> None:
-        times = self.posted_times() + [at]
-        self.store.set_config("post_log", sch.format_post_log(times, self.now()))
+    def posted_times(self) -> list[datetime]:
+        """Every post (scheduled + manual): used for the hard cap."""
+        return [t for t, _ in self._post_entries()]
+
+    def scheduled_times(self) -> list[datetime]:
+        """Slot posts: these use up slots and max_posts_per_day."""
+        return [t for t, manual in self._post_entries() if not manual]
+
+    def manual_times(self) -> list[datetime]:
+        return [t for t, manual in self._post_entries() if manual]
+
+    def record_post(self, at: datetime, manual: bool = False) -> None:
+        entries = self._post_entries() + [(at, manual)]
+        self.store.set_config("post_log", sch.format_post_log(entries, self.now()))
+
+    def _assign(self, n: int) -> list[datetime]:
+        return sch.assign_slots(n, self.scheduled_times(), self.now(), self.slots, self.max_posts,
+                                other_times=self.manual_times())
 
     def plan(self) -> list[tuple[Recipe, datetime | None]]:
         far = datetime(2999, 1, 1, tzinfo=IST)
         items = sorted(self.store.by_status("approved"),
                        key=lambda r: (sch.parse_dt(r.post_date) or far, r.id or 0))
-        dts = sch.assign_slots(len(items), self.posted_times(), self.now(), self.slots, self.max_posts)
+        dts = self._assign(len(items))
         return [(r, dts[i] if i < len(dts) else None) for i, r in enumerate(items)]
 
     def sync_schedule(self) -> list[tuple[Recipe, datetime | None]]:
@@ -139,12 +154,13 @@ class App:
 
     def next_free_slot(self) -> datetime | None:
         n = len(self.store.by_status("approved"))
-        return sch.next_free_slot(self.posted_times(), self.now(), self.slots, self.max_posts, n)
+        got = self._assign(n + 1)
+        return got[n] if len(got) > n else None
 
     def drafts_needed(self) -> int:
         now = self.now()
         approved = len(self.store.by_status("approved"))
-        capacity = sch.assign_slots(approved + 50, self.posted_times(), now, self.slots, self.max_posts)
+        capacity = self._assign(approved + 50)
         in_window = [dt for dt in capacity if dt < now + timedelta(hours=DRAFT_LOOKAHEAD_HOURS)]
         pending = len(self.store.by_status("drafted"))
         return max(0, len(in_window) - approved - pending)
@@ -257,7 +273,7 @@ class App:
         self.store.update(r, status="posted" if posted_any else "failed", error="; ".join(errors)[:500],
                           post_date=sch.fmt_dt(at) if posted_any else r.post_date)
         if first_post and posted_any:
-            self.record_post(at)
+            self.record_post(at, manual=slot_time is None)
         lines = [f"{'🎉 Posted' if posted_any else '❌ Failed to post'} {r.label}"]
         if r.ig_post_url:
             lines.append(f"📸 Instagram: {r.ig_post_url}")
@@ -271,17 +287,18 @@ class App:
         return msg
 
     def post_now(self, r: Recipe) -> str | None:
-        """Manual post. Retrying a half-posted item doesn't count as a new post."""
+        """Manual post: goes out now, on top of the daily slots (only the hard cap applies).
+        Retrying a half-posted item doesn't count as a new post."""
         if r.status == "skipped":
             return f"{r.label} is skipped. Approve it first with /post {r.id}."
         partial = bool(r.ig_post_url or r.fb_post_url)
         if not partial:
             now = self.now()
             posted = self.posted_times()
-            if not sch.can_post_now(posted, now, self.max_posts):
-                nxt = sch.next_time_allowed(posted, now, self.max_posts)
-                return (f"⏳ Daily limit reached ({sch.rolling_count(posted, now)}/{self.max_posts} in the last "
-                        f"24h). Earliest manual post: {sch.human_dt(nxt, now)}. Or /post {r.id} to schedule it.")
+            if not sch.can_post_now(posted, now, HARD_DAILY_CAP):
+                nxt = sch.next_time_allowed(posted, now, HARD_DAILY_CAP)
+                return (f"⏳ Safety cap reached ({HARD_DAILY_CAP} posts in the last 24h). "
+                        f"Earliest manual post: {sch.human_dt(nxt, now)}. Or /post {r.id} to schedule it.")
         self.post_recipe(r)
         return None  # post_recipe already replied
 
@@ -290,9 +307,8 @@ class App:
         for r, dt in self.sync_schedule():
             if dt is None or dt > self.now():
                 continue
-            posted = self.posted_times()
-            if sch.rolling_count(posted, dt) >= self.max_posts or \
-                    sch.rolling_count(posted, self.now()) >= HARD_DAILY_CAP:
+            if sch.rolling_count(self.scheduled_times(), dt) >= self.max_posts or \
+                    sch.rolling_count(self.posted_times(), self.now()) >= HARD_DAILY_CAP:
                 continue  # safety net; the planner should already prevent this
             self.post_recipe(r, slot_time=dt)
             count += 1
