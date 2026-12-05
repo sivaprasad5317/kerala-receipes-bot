@@ -11,9 +11,8 @@ from app.sheets import FakeWorksheet, SheetStore
 def test_creates_headers_and_default_config():
     store = SheetStore(FakeWorksheet(), FakeWorksheet())
     assert store.recipes_ws.rows[0] == RECIPE_HEADERS
-    assert store.config("max_posts_per_day") == "4" and store.config("post_slots") == "09:00,13:00,16:00,21:00"
     keys = [r[0] for r in store.config_ws.rows[1:]]
-    assert "telegram_update_offset" in keys and "paused" in keys and "auto_approve" in keys
+    assert "telegram_update_offset" in keys and "post_log" in keys and "gemini_calls" in keys
 
 
 def test_rows_added_on_phone_get_ids_and_status():
@@ -39,11 +38,11 @@ def test_user_column_order_is_respected_and_missing_columns_appended():
 def test_add_and_config_roundtrip():
     store = SheetStore.in_memory()
     r = store.add("Puttu", "പുട്ട്", "breakfast")
-    store.set_config("paused", "true")
+    store.set_config("post_log", "2026-12-07 10:00 manual")
     store.set_config("new_key", "x")
     fresh = SheetStore(store.recipes_ws, store.config_ws)
     assert fresh.get(r.id).malayalam_name == "പുട്ട്"
-    assert fresh.config("paused") == "true" and fresh.config("new_key") == "x"
+    assert fresh.config("post_log") == "2026-12-07 10:00 manual" and fresh.config("new_key") == "x"
 
 
 def test_readonly_store_only_writes_usage():
@@ -51,11 +50,11 @@ def test_readonly_store_only_writes_usage():
     base.add("Puttu")
     ro = SheetStore(base.recipes_ws, base.config_ws, readonly=True)
     ro.update(ro.get(1), status="posted")
-    ro.set_config("paused", "true")
-    ro.set_configs({"images": 1, "images_day": "2026-12-07"})
+    ro.set_config("post_log", "x")
+    ro.set_configs({"gemini_calls": 1, "gemini_day": "2026-12-07"})
     fresh = SheetStore(base.recipes_ws, base.config_ws)
-    assert fresh.get(1).status == "queued" and fresh.config("paused") == "false"
-    assert fresh.config("images") == "1"
+    assert fresh.get(1).status == "queued" and fresh.config("post_log") == ""
+    assert fresh.config("gemini_calls") == "1"
 
 
 # ---- real gspread over mocked HTTP --------------------------------------------
@@ -76,8 +75,7 @@ def test_gspread_client_reads_and_writes_over_http():
     responses.get(re.compile(API + r"/values/(%27)?Recipes.*"),
                   json={"values": [RECIPE_HEADERS, ["1", "Puttu", "", "", "", "queued"]]})
     cfg_rows = [["key", "value"]] + [[k, "x"] for k in (
-        "telegram_update_offset", "max_posts_per_day", "post_slots", "paused", "auto_approve", "post_log",
-        "gemini_calls", "gemini_day", "images", "images_day")]
+        "telegram_update_offset", "post_log", "gemini_calls", "gemini_day")]
     responses.get(re.compile(API + r"/values/(%27)?Config.*"), json={"values": cfg_rows})
     responses.post(re.compile(API + r"/values:batchUpdate"), json={})
 

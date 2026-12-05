@@ -1,18 +1,16 @@
 """End-to-end rehearsal with EVERY external API mocked (no keys, no network, no cost).
 
-Uses the real clients (Gemini, Workers AI, GitHub, Telegram, Meta) with HTTP
-intercepted by `responses`, an in-memory Sheet and a fake clock:
+Uses the real clients (Gemini, GitHub, Telegram, Meta) with HTTP intercepted
+by `responses`, an in-memory Sheet and a fake clock:
 
-  10:00  you send /add and /status; the run drafts 2 posts for today's slots
-  10:15  you tap ✅ Approve on draft #1
-  13:05  the run posts #1 to Facebook and Instagram and replies with links
-  21:05  same thing for #2, but with --dry-run: the Sheet and drafts update, nothing is published
+  10:00  you send /add Puttu and kadala: you get the 2 captions and the image prompt
+  10:20  you reply to the prompt with your ChatGPT image: it's posted to Facebook + Instagram
+  10:30  /new with --dry-run: Gemini picks a dish, your photo arrives, nothing is published
 
     python scripts/dry_run_mocked.py
 """
 from __future__ import annotations
 
-import base64
 import io
 import json
 import logging
@@ -31,7 +29,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import http  # noqa: E402
 from app.config import IST, Settings  # noqa: E402
 from app.gemini import Gemini  # noqa: E402
-from app.imagegen import ImageGen  # noqa: E402
 from app.main import App  # noqa: E402
 from app.meta import Meta  # noqa: E402
 from app.sheets import SheetStore  # noqa: E402
@@ -61,6 +58,7 @@ class World:
     def __init__(self):
         self.updates: list[dict] = []
         self.telegram_out: list[str] = []
+        self.sent_ids: list[int] = []
         self.next_msg_id = 100
 
     def install(self, rsps: responses.RequestsMock) -> None:
@@ -106,12 +104,14 @@ class World:
                     text = "[photo] " + (m.group(1) if m else "")
                 self.telegram_out.append(text)
                 self.next_msg_id += 1
+                self.sent_ids.append(self.next_msg_id)
                 return 200, {}, json.dumps({"ok": True, "result": {"message_id": self.next_msg_id}})
+            if method == "getFile":
+                return 200, {}, json.dumps({"ok": True, "result": {"file_path": "photos/file_1.jpg"}})
             return 200, {}, json.dumps({"ok": True, "result": True})
 
-        cf_body = {"success": True, "result": {"image": base64.b64encode(fake_photo()).decode()}}
         rsps.add_callback("POST", re.compile(r"https://generativelanguage\.googleapis\.com/.*"), callback=gemini)
-        rsps.add("POST", re.compile(r"https://api\.cloudflare\.com/client/v4/accounts/.*/ai/run/.*"), json=cf_body)
+        rsps.add("GET", re.compile(r"https://api\.telegram\.org/file/.*"), body=fake_photo())
         rsps.add_callback("POST", re.compile(r"https://api\.telegram\.org/.*"), callback=telegram)
         # GitHub: file doesn't exist yet -> commit -> raw URL serves it
         rsps.add("GET", re.compile(r"https://api\.github\.com/repos/.*/contents/.*"), status=404)
@@ -133,7 +133,7 @@ class World:
 
 def settings() -> Settings:
     return Settings(telegram_bot_token="123:FAKE", telegram_chat_id="42", gemini_api_key="fake",
-                    gemini_model="gemini-flash-lite-latest", cf_account_id="acc", cf_api_token="fake",
+                    gemini_model="gemini-flash-lite-latest",
                     google_service_account_json="{}", sheet_id="sheet", meta_page_token="fake",
                     page_id="111", ig_user_id="222", github_token="fake", github_repository="you/kerala-recipes-bot",
                     page_name="[PAGE NAME]", ig_handle="@handle")
@@ -143,7 +143,6 @@ def build(store, clock, dry_run=False) -> App:
     s = settings()
     return App(s, store, Telegram(s.telegram_bot_token, s.telegram_chat_id, prefix="[DRY RUN] " if dry_run else ""),
                Gemini(s.gemini_api_key, s.gemini_model, page_name=s.page_name, handle=s.ig_handle),
-               ImageGen(s.cf_account_id, s.cf_api_token),
                _RecordingStorage(s),
                Meta(s.meta_page_token, s.page_id, s.ig_user_id, s.graph_api_version, poll_interval=0),
                now_fn=clock, dry_run=dry_run)
@@ -185,27 +184,27 @@ def simulate(verbose: bool = True) -> dict:
         world.updates = [
             {"update_id": 1, "message": {"chat": {"id": 42}, "text": "/add Puttu and kadala | Sunday breakfast"}},
             {"update_id": 2, "message": {"chat": {"id": 42}, "text": "/status"}},
-            {"update_id": 3, "message": {"chat": {"id": 666}, "text": "/pause"}},  # stranger: ignored
+            {"update_id": 3, "message": {"chat": {"id": 666}, "text": "/idea Spam"}},  # stranger: ignored
         ]
         rc1 = build(store, clock).run()
+        prompt_msg = world.sent_ids[2]  # third message of the draft: the bare image prompt
         seen = show_new(seen)
 
-        say("10:15 IST  you tap ✅ Approve on draft #1")
-        now["t"] = datetime(2026, 12, 7, 10, 15, tzinfo=IST)
-        world.updates.append({"update_id": 4, "callback_query": {
-            "id": "cb", "data": "approve:1", "from": {"id": 42},
-            "message": {"message_id": 101, "chat": {"id": 42}}}})
-        build(store, clock).run()
+        say("10:20 IST  you reply to the prompt with your ChatGPT image")
+        now["t"] = datetime(2026, 12, 7, 10, 20, tzinfo=IST)
+        world.updates.append({"update_id": 4, "message": {
+            "message_id": 50, "chat": {"id": 42}, "photo": [{"file_id": "small"}, {"file_id": "big"}],
+            "reply_to_message": {"message_id": prompt_msg}}})
+        rc2 = build(store, clock).run()
         seen = show_new(seen)
 
-        say("13:05 IST  scheduled run posts #1")
-        now["t"] = datetime(2026, 12, 7, 13, 5, tzinfo=IST)
-        rc3 = build(store, clock).run()
-        seen = show_new(seen)
-
-        say("21:05 IST  #2 approved, but this run uses --dry-run")
-        store.update(store.get(2), status="approved")
-        now["t"] = datetime(2026, 12, 7, 21, 5, tzinfo=IST)
+        say("10:30 IST  /new and then a photo for #2, but this run uses --dry-run")
+        now["t"] = datetime(2026, 12, 7, 10, 30, tzinfo=IST)
+        world.updates += [
+            {"update_id": 5, "message": {"chat": {"id": 42}, "text": "/new"}},
+            {"update_id": 6, "message": {"message_id": 60, "chat": {"id": 42}, "caption": "2",
+                                         "photo": [{"file_id": "p2"}]}},
+        ]
         before = Counter(c.request.method + " " + c.request.url.split("?")[0] for c in rsps.calls
                          if "graph.facebook.com" in c.request.url and c.request.method == "POST")
         build(store, clock, dry_run=True).run()  # writes the Sheet, publishes nothing
@@ -217,21 +216,19 @@ def simulate(verbose: bool = True) -> dict:
 
     final = SheetStore(store.recipes_ws, store.config_ws)
     rows = [(r.id, r.recipe_name, r.status, r.post_date, r.ig_post_url, r.fb_post_url) for r in final.recipes()]
-    result = {"exit_codes": (rc1, rc3), "rows": rows, "post_log": final.config("post_log"),
+    result = {"exit_codes": (rc1, rc2), "rows": rows, "post_log": final.config("post_log"),
               "graph_posts_during_dry_run": sum((after - before).values()), "hosts": dict(hosts),
-              "gemini_calls": final.config("gemini_calls"), "images": final.config("images"),
-              "telegram_out": world.telegram_out}
+              "gemini_calls": final.config("gemini_calls"), "telegram_out": world.telegram_out}
     if verbose:
         say("Sheet afterwards")
         for row in rows:
             print("  ", row)
-        print(f"   post_log={result['post_log']!r}  gemini_calls={result['gemini_calls']}  "
-              f"images={result['images']}")
+        print(f"   post_log={result['post_log']!r}  gemini_calls={result['gemini_calls']}")
         say("Mocked HTTP calls by host")
         for h, n in sorted(hosts.items()):
             print(f"   {n:3d}  {h}")
         print(f"\n   Graph API POSTs during the --dry-run step: {result['graph_posts_during_dry_run']}")
-        print(f"   Images written to {OUT}/ so you can look at the 1080x1350 output.")
+        print(f"   Photos written to {OUT}/ so you can look at the 1080x1350 output.")
     return result
 
 

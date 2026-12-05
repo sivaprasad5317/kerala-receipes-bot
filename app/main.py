@@ -1,10 +1,12 @@
 """Orchestration and CLI.
 
-    python -m app run              # one cycle: Telegram -> drafts -> due posts
+    python -m app run              # handle your Telegram messages (the Worker starts this)
     python -m app generate         # make one draft now
-    python -m app post --id 12     # post recipe 12 now (respects the daily limit)
-    add --dry-run to any of them: everything runs (drafts, images, Sheet, Telegram)
+    python -m app post --id 12     # post recipe 12 now (it needs your photo)
+    add --dry-run to any of them: everything runs (drafts, Sheet, Telegram)
     except publishing to Facebook/Instagram
+
+Nothing runs on a timer: every run starts from a Telegram message (or by hand on GitHub).
 """
 from __future__ import annotations
 
@@ -18,8 +20,7 @@ from typing import Callable
 
 from . import scheduler as sch
 from .commands import CommandRouter
-from .config import (DEFAULT_MAX_POSTS, DEFAULT_SLOTS, DRAFT_LOOKAHEAD_HOURS, HARD_DAILY_CAP, IST,
-                     MAX_DRAFTS_PER_RUN, Settings)
+from .config import HARD_DAILY_CAP, IST, STYLE_SUFFIX, Settings
 from .http import redact
 from .imagegen import to_post_jpeg
 from .models import Recipe
@@ -29,67 +30,34 @@ from .usage import QuotaReached, Usage
 log = logging.getLogger("app")
 
 
+WAITING = ("drafted", "approved", "failed")  # drafts that can still take a photo and be posted
+MESSAGE_MEMORY = 300  # draft messages remembered so a photo sent as a reply finds its recipe
+
+
 class ConfigMissing(Exception):
     pass
 
 
-def _truthy(v: str) -> bool:
-    return str(v).strip().lower() in {"1", "true", "yes", "on"}
-
-
 class App:
-    def __init__(self, settings: Settings, store, tg, gemini=None, imagegen=None, storage=None, meta=None,
+    def __init__(self, settings: Settings, store, tg, gemini=None, storage=None, meta=None,
                  now_fn: Callable[[], datetime] | None = None, dry_run: bool = False, inbox=None):
         self.s = settings
         self.store = store
         self.tg = tg
         self.gemini = gemini
-        self.imagegen = imagegen
         self.storage = storage
         self.meta = meta
         self.dry_run = dry_run
-        self.inbox = inbox  # KVInbox when the instant-reply Worker is set up
+        self.inbox = inbox  # KVInbox filled by the instant-reply Worker
         self.now_fn = now_fn or (lambda: datetime.now(IST))
-        self.usage = Usage(store, {"gemini": settings.gemini_daily_limit, "image": settings.image_daily_limit},
-                           self.alert, self.now_fn)
+        self.usage = Usage(store, {"gemini": settings.gemini_daily_limit}, self.alert, self.now_fn)
         if gemini is not None:
             gemini.on_call = lambda: self.usage.consume("gemini")
-        if imagegen is not None:
-            imagegen.on_call = lambda: self.usage.consume("image")
         self.router = CommandRouter(self)
         self.errors: list[str] = []
 
-    # ---- settings stored in the Config tab ----------------------------------
     def now(self) -> datetime:
         return self.now_fn().astimezone(IST)
-
-    @property
-    def max_posts(self) -> int:
-        try:
-            return sch.effective_limit(int(self.store.config("max_posts_per_day", str(DEFAULT_MAX_POSTS))))
-        except ValueError:
-            return DEFAULT_MAX_POSTS
-
-    @property
-    def slots(self):
-        try:
-            return sch.parse_slots(self.store.config("post_slots", DEFAULT_SLOTS))
-        except ValueError as exc:
-            self.alert(f"⚠️ post_slots in the Config tab is invalid ({exc}). Using {DEFAULT_SLOTS}.", "bad_slots")
-            return sch.parse_slots(DEFAULT_SLOTS)
-
-    @property
-    def paused(self) -> bool:
-        return _truthy(self.store.config("paused", "false"))
-
-    @property
-    def auto_approve(self) -> bool:
-        return _truthy(self.store.config("auto_approve", "false"))
-
-    @property
-    def own_images(self) -> bool:
-        """True when you supply photos yourself (e.g. made in the ChatGPT app) instead of AI images."""
-        return self.store.config("image_source", "ai").strip().lower() == "own"
 
     def require(self, group: str) -> None:
         missing = self.s.missing(group)
@@ -119,200 +87,126 @@ class App:
         except Exception as exc:  # never let an alert crash the run
             log.error("Could not send Telegram alert: %s", redact(exc))
 
-    # ---- posting log & schedule ---------------------------------------------
-    def _post_entries(self) -> list[tuple[datetime, bool]]:
-        return sch.parse_post_log_entries(self.store.config("post_log", ""))
-
+    # ---- posting log (for the safety cap) -----------------------------------
     def posted_times(self) -> list[datetime]:
-        """Every post (scheduled + manual): used for the hard cap."""
-        return [t for t, _ in self._post_entries()]
+        return [t for t, _ in sch.parse_post_log_entries(self.store.config("post_log", ""))]
 
-    def scheduled_times(self) -> list[datetime]:
-        """Slot posts: these use up slots and max_posts_per_day."""
-        return [t for t, manual in self._post_entries() if not manual]
-
-    def manual_times(self) -> list[datetime]:
-        return [t for t, manual in self._post_entries() if manual]
-
-    def record_post(self, at: datetime, manual: bool = False) -> None:
-        entries = self._post_entries() + [(at, manual)]
+    def record_post(self, at: datetime) -> None:
+        entries = sch.parse_post_log_entries(self.store.config("post_log", "")) + [(at, True)]
         self.store.set_config("post_log", sch.format_post_log(entries, self.now()))
 
-    def _assign(self, n: int) -> list[datetime]:
-        return sch.assign_slots(n, self.scheduled_times(), self.now(), self.slots, self.max_posts,
-                                other_times=self.manual_times())
-
-    def plan(self) -> list[tuple[Recipe, datetime | None]]:
-        far = datetime(2999, 1, 1, tzinfo=IST)
-        items = sorted(self.store.by_status("approved"),
-                       key=lambda r: (sch.parse_dt(r.post_date) or far, r.id or 0))
-        dts = self._assign(len(items))
-        return [(r, dts[i] if i < len(dts) else None) for i, r in enumerate(items)]
-
-    def sync_schedule(self) -> list[tuple[Recipe, datetime | None]]:
-        plan = self.plan()
-        for r, dt in plan:
-            if sch.fmt_dt(dt) != r.post_date:
-                self.store.update(r, post_date=sch.fmt_dt(dt))
-        return plan
-
-    def slot_of(self, recipe: Recipe) -> datetime | None:
-        return next((dt for r, dt in self.plan() if r.id == recipe.id), None)
-
-    def next_free_slot(self) -> datetime | None:
-        n = len(self.store.by_status("approved"))
-        got = self._assign(n + 1)
-        return got[n] if len(got) > n else None
-
-    def drafts_needed(self) -> int:
-        now = self.now()
-        approved = len(self.store.by_status("approved"))
-        capacity = self._assign(approved + 50)
-        in_window = [dt for dt in capacity if dt < now + timedelta(hours=DRAFT_LOOKAHEAD_HOURS)]
-        pending = len(self.store.by_status("drafted"))
-        return max(0, len(in_window) - approved - pending)
-
     # ---- drafts -------------------------------------------------------------
-    def _ensure_quota(self, kind: str, n: int = 1) -> None:
-        if not self.usage.has(kind, n):
-            self.usage.consume(kind)  # sends the (throttled) alert and raises QuotaReached
-
-    def make_drafts(self) -> int:
-        n = min(self.drafts_needed(), MAX_DRAFTS_PER_RUN)
-        made = 0
-        for _ in range(n):
-            self.create_draft()
-            made += 1
-        if n:
-            log.info("Created %d draft(s)", made)
-        return made
+    def waiting_for_photo(self) -> list[Recipe]:
+        """Drafts with captions that are waiting for your image."""
+        return [r for r in self.store.recipes() if r.status in WAITING and r.ig_caption]
 
     def create_draft(self, recipe: Recipe | None = None) -> Recipe:
+        """Write captions + an image prompt for the next queued dish (or a Gemini idea) and send them."""
         self.require("drafts")
         queued = self.store.by_status("queued")
         recipe = recipe or (queued[0] if queued else None)
-        # Check every quota up front so we never spend a Gemini call and then fail on images.
-        if not self.own_images:
-            self._ensure_quota("image")
-        self._ensure_quota("gemini", 1 if recipe else 2)
+        if not self.usage.has("gemini", 1 if recipe else 2):
+            self.usage.consume("gemini")  # sends the (throttled) alert and raises QuotaReached
         if recipe is None:
             idea = self.gemini.suggest_dish(self.store.existing_names())
             recipe = self.store.add(idea.recipe_name, idea.malayalam_name, idea.notes)
             log.info("Queue was empty; Gemini suggested %s", recipe.label)
         try:
             content = self.gemini.draft(recipe)
-            if self.own_images:
-                url, jpeg = "", None  # waits for your photo
-            else:
-                url, jpeg = self.make_image(recipe, content.image_prompt)
         except Exception as exc:
             self.store.update(recipe, error=f"draft: {redact(exc)}"[:400])
             raise
-        status = "approved" if self.auto_approve and url else "drafted"
         self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
-                          image_prompt=content.image_prompt, image_url=url, status=status, error="", post_date="")
-        if status == "approved":
-            self.sync_schedule()
-        self.send_draft(recipe, jpeg)
+                          image_prompt=content.image_prompt, image_url="", status="drafted", error="",
+                          post_date="")
+        self.send_draft(recipe)
         return recipe
 
-    def make_image(self, recipe: Recipe, prompt: str) -> tuple[str, bytes]:
-        return self._store_image(recipe, self.imagegen.generate(prompt))
+    def send_draft(self, recipe: Recipe) -> None:
+        """Three messages: Instagram caption, Facebook caption (with buttons), then the bare image prompt.
+        Replying to any of them with a photo posts it."""
+        ids = [
+            self.tg.send(f"📝 {recipe.label}\n\n📸 Instagram:\n\n{recipe.ig_caption}"),
+            self.tg.send(f"📘 Facebook #{recipe.id}:\n\n{recipe.fb_caption}", buttons=draft_buttons(recipe.id)),
+            self.tg.send(self.image_prompt(recipe), plain=True),
+        ]
+        self.remember_messages(recipe, ids)
 
-    def _store_image(self, recipe: Recipe, raw: bytes) -> tuple[str, bytes]:
+    def remember_messages(self, recipe: Recipe, message_ids) -> None:
+        try:
+            known = json.loads(self.store.config("draft_messages", "") or "{}")
+        except ValueError:
+            known = {}
+        known.update({str(m): recipe.id for m in message_ids if m})
+        keep = sorted(known, key=int)[-MESSAGE_MEMORY:]
+        self.store.set_config("draft_messages", json.dumps({k: known[k] for k in keep}))
+
+    def recipe_for_message(self, message_id) -> Recipe | None:
+        try:
+            rid = json.loads(self.store.config("draft_messages", "") or "{}").get(str(message_id))
+        except ValueError:
+            return None
+        return self.store.get(int(rid)) if rid else None
+
+    def image_prompt(self, recipe: Recipe) -> str:
+        base = (recipe.image_prompt or f"{recipe.recipe_name}, a Kerala dish, served the traditional way")
+        return f"Create a realistic photo of {base.rstrip('. ')}. {STYLE_SUFFIX} Portrait 4:5 (1080x1350)."
+
+    def regenerate_caption(self, recipe: Recipe) -> None:
+        self.require("drafts")
+        if not self.usage.has("gemini"):
+            self.usage.consume("gemini")  # alerts and raises QuotaReached
+        content = self.gemini.draft(recipe)
+        self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
+                          image_prompt=content.image_prompt)
+        self.send_draft(recipe)
+
+    # ---- your photo -> post ---------------------------------------------------
+    def store_photo(self, recipe: Recipe, raw: bytes) -> str:
+        self.require("photos")
         jpeg = to_post_jpeg(raw, self.s.ig_handle if self.s.watermark else "")
         now = self.now()
         suffix = f"-{now:%d%H%M%S}" if recipe.image_url else ""  # new name, so no stale CDN cache
         path = f"images/{now:%Y/%m}/{recipe.id}{suffix}.jpg"
         url = self.storage.upload(path, jpeg, f"Add image for recipe {recipe.id}")
-        return url, jpeg
+        self.store.update(recipe, image_url=url, error="")
+        return url
 
-    def send_draft(self, recipe: Recipe, photo: bytes | None = None) -> None:
-        head = f"📝 Draft {recipe.label}"
-        if recipe.status == "approved":
-            slot = self.slot_of(recipe)
-            head += f"\n✅ Auto-approved: {sch.human_dt(slot, self.now()) if slot else 'no free slot yet'}"
-        buttons = draft_buttons(recipe.id)
-        chatgpt = (f"\n\n🎨 For a more realistic photo, paste this into the ChatGPT app, save the image and "
-                   f"send it to me with caption {recipe.id}:\n\n{self.chatgpt_prompt(recipe)}")
-        if photo or recipe.image_url:
-            self.tg.send_photo(photo or recipe.image_url, head + chatgpt)
-        else:
-            self.tg.send(head + "\n📷 No image yet." + chatgpt)
-        self.tg.send(f"📸 Instagram caption #{recipe.id}:\n\n{recipe.ig_caption}")
-        self.tg.send(f"📘 Facebook caption #{recipe.id}:\n\n{recipe.fb_caption}", buttons=buttons)
-
-    def chatgpt_prompt(self, recipe: Recipe) -> str:
-        base = recipe.image_prompt or f"{recipe.recipe_name}, a Kerala dish, served the traditional way"
-        return (f"Create a realistic photo: {base.rstrip('. ')}. Shot on a phone in a real Kerala home, "
-                "natural daylight, true-to-life colours, no people, no hands, no text. Portrait 4:5.")
-
-    def approve(self, r: Recipe) -> str:
-        if r.status in ("posted", "posting", "skipped"):
-            return f"{r.label} is already {r.status}."
-        if not r.image_url:
-            return (f"📷 {r.label} has no image yet. Send me a photo with caption {r.id} first "
-                    "(or tap 🖼 New image for an AI one).")
-        if not r.ig_caption:
-            return f"{r.label} has no captions yet. Use /next to draft it."
-        if r.status != "approved":
-            self.store.update(r, status="approved", post_date="", error="")
-        self.sync_schedule()
-        when = self.slot_of(r)
-        if not when:
-            return f"✅ Approved {r.label}, but there's no free slot in the next 30 days."
-        if when <= self.now():
-            return f"✅ Approved {r.label}. Posting in this run ({when:%H:%M} slot)."
-        return f"✅ Approved {r.label}. Posting {sch.human_dt(when, self.now())}."
-
-    def regenerate_image(self, recipe: Recipe) -> None:
-        self.require("drafts")
-        self._ensure_quota("image")
-        url, jpeg = self.make_image(recipe, recipe.image_prompt or f"{recipe.recipe_name}, Kerala style")
-        self.store.update(recipe, image_url=url)
-        self.send_draft(recipe, jpeg)
-
-    def use_own_photo(self, recipe: Recipe, photo: bytes) -> Recipe:
-        """Use a photo you sent on Telegram as the post image (no AI image needed).
-        Writes captions with Gemini if the recipe doesn't have them yet."""
-        missing = [m for m in self.s.missing("drafts") if m not in ("CF_ACCOUNT_ID", "CF_API_TOKEN")]
-        if missing:
-            raise ConfigMissing(f"Missing GitHub Secrets: {', '.join(missing)}")
-        if recipe.status in ("posted", "posting"):
-            raise ValueError(f"{recipe.label} is already posted.")
-        changes: dict = {"error": ""}
-        content = None
-        if not recipe.ig_caption:
-            self._ensure_quota("gemini")
+    def photo_and_post(self, recipe: Recipe, photo: bytes) -> None:
+        """Your image for a draft: save it and post right away with the draft's captions."""
+        if recipe.status in ("posted", "posting") or recipe.ig_post_url or recipe.fb_post_url:
+            self.tg.send(f"{recipe.label} is already posted, so I didn't use this photo.")
+            return
+        if not recipe.ig_caption:  # a new dish sent with a photo: write captions, then let you check them
+            self.require("drafts")
+            if not self.usage.has("gemini"):
+                self.usage.consume("gemini")
             content = self.gemini.draft(recipe)
-        url, jpeg = self._store_image(recipe, photo)
-        changes["image_url"] = url
-        if content:
-            changes.update(ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
-                           image_prompt=content.image_prompt, post_date="",
-                           status="approved" if self.auto_approve else "drafted")
-        elif recipe.status in ("queued", "failed", "skipped") or (recipe.status == "drafted" and self.auto_approve):
-            changes.update(status="approved" if self.auto_approve else "drafted", post_date="")
-        self.store.update(recipe, **changes)
-        if recipe.status == "approved":
-            self.sync_schedule()
-        self.send_draft(recipe, jpeg)
-        return recipe
-
-    def regenerate_caption(self, recipe: Recipe) -> None:
-        self.require("drafts")
-        self._ensure_quota("gemini")
-        content = self.gemini.draft(recipe)
-        self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption)
-        self.send_draft(recipe)
+            self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
+                              image_prompt=content.image_prompt, status="drafted")
+            url = self.store_photo(recipe, photo)
+            self.tg.send_photo(url, f"📝 {recipe.label}: captions below. Tap 📤 Post now when they look good.")
+            ids = [self.tg.send(f"📸 Instagram #{recipe.id}:\n\n{recipe.ig_caption}"),
+                   self.tg.send(f"📘 Facebook #{recipe.id}:\n\n{recipe.fb_caption}",
+                                buttons=draft_buttons(recipe.id, post=True))]
+            self.remember_messages(recipe, ids)
+            return
+        self.store_photo(recipe, photo)
+        if recipe.status not in WAITING:
+            self.store.update(recipe, status="drafted")
+        reply = self.post_now(recipe)
+        if reply:
+            self.tg.send(reply)
 
     # ---- posting ------------------------------------------------------------
-    def post_recipe(self, r: Recipe, slot_time: datetime | None = None) -> str:
+    def post_recipe(self, r: Recipe) -> str:
         """Post to both platforms. Idempotent: a platform with a saved link is never posted again."""
         if r.ig_post_url and r.fb_post_url:
             return f"{r.label} is already posted on both."
         if not (r.image_url and r.ig_caption and r.fb_caption):
-            return f"{r.label} has no draft yet. Use /next or wait for the next draft."
+            msg = f"{r.label} has no photo yet. Reply to its draft with your image."
+            self.tg.send(msg)
+            return msg
         if self.dry_run:
             log.info("[dry-run] would post %s with image %s", r.label, r.image_url)
             msg = f"Would post {r.label} to Facebook + Instagram now. Nothing was posted."
@@ -337,11 +231,11 @@ class App:
             except Exception as exc:
                 errors.append(f"Instagram: {redact(exc)}")
         posted_any = bool(r.ig_post_url or r.fb_post_url)
-        at = slot_time or self.now()
+        at = self.now()
         self.store.update(r, status="posted" if posted_any else "failed", error="; ".join(errors)[:500],
                           post_date=sch.fmt_dt(at) if posted_any else r.post_date)
         if first_post and posted_any:
-            self.record_post(at, manual=slot_time is None)
+            self.record_post(at)
         lines = [f"{'🎉 Posted' if posted_any else '❌ Failed to post'} {r.label}"]
         if r.ig_post_url:
             lines.append(f"📸 Instagram: {r.ig_post_url}")
@@ -349,38 +243,22 @@ class App:
             lines.append(f"📘 Facebook: {r.fb_post_url}")
         if errors:
             lines.append("⚠️ " + "\n⚠️ ".join(errors))
-            lines.append(f"Fix it, then send /post {r.id} now to retry only the missing platform.")
+            lines.append(f"Fix it, then send /post {r.id} to retry only the missing platform.")
         msg = "\n".join(lines)
         self.tg.send(msg)
         return msg
 
     def post_now(self, r: Recipe) -> str | None:
-        """Manual post: goes out now, on top of the daily slots (only the hard cap applies).
-        Retrying a half-posted item doesn't count as a new post."""
-        if r.status == "skipped":
-            return f"{r.label} is skipped. Approve it first with /post {r.id}."
-        partial = bool(r.ig_post_url or r.fb_post_url)
-        if not partial:
+        """Post now. Only the safety cap applies; retrying a half-posted item isn't a new post."""
+        if not (r.ig_post_url or r.fb_post_url):
             now = self.now()
             posted = self.posted_times()
             if not sch.can_post_now(posted, now, HARD_DAILY_CAP):
                 nxt = sch.next_time_allowed(posted, now, HARD_DAILY_CAP)
                 return (f"⏳ Safety cap reached ({HARD_DAILY_CAP} posts in the last 24h). "
-                        f"Earliest manual post: {sch.human_dt(nxt, now)}. Or /post {r.id} to schedule it.")
+                        f"Try /post {r.id} again {sch.human_dt(nxt, now)}.")
         self.post_recipe(r)
         return None  # post_recipe already replied
-
-    def post_due(self) -> int:
-        count = 0
-        for r, dt in self.sync_schedule():
-            if dt is None or dt > self.now():
-                continue
-            if sch.rolling_count(self.scheduled_times(), dt) >= self.max_posts or \
-                    sch.rolling_count(self.posted_times(), self.now()) >= HARD_DAILY_CAP:
-                continue  # safety net; the planner should already prevent this
-            self.post_recipe(r, slot_time=dt)
-            count += 1
-        return count
 
     def recover_stuck(self) -> None:
         """A run that died mid-post leaves status 'posting'. Flag it instead of guessing."""
@@ -390,9 +268,9 @@ class App:
                 continue
             self.store.update(r, status="failed" if not (r.ig_post_url or r.fb_post_url) else "posted",
                               error="A run stopped while posting. Check the page, then /post "
-                                    f"{r.id} now retries only what's missing (duplicates are detected).")
+                                    f"{r.id} retries only what's missing (duplicates are detected).")
             self.alert(f"⚠️ {r.label} was interrupted while posting. Check your page. "
-                       f"/post {r.id} now retries only the missing platform.", f"stuck_{r.id}")
+                       f"/post {r.id} retries only the missing platform.", f"stuck_{r.id}")
 
     # ---- Telegram -----------------------------------------------------------
     def handle_updates(self) -> int:
@@ -432,7 +310,7 @@ class App:
             self.tg.send(f"⚠️ That didn't work: {redact(exc)}")
         return 1
 
-    # ---- one scheduled cycle ------------------------------------------------
+    # ---- one run (started by your Telegram message) ---------------------------
     def _step(self, name: str, fn: Callable[[], object]) -> None:
         try:
             fn()
@@ -446,40 +324,33 @@ class App:
             self.alert(f"⚠️ {name} failed: {msg}", key)
 
     def run(self) -> int:
+        """Handle your Telegram messages. Nothing is drafted or posted unless you ask."""
         self._step("sheet cleanup", self.store.normalize)
-        self._step("telegram", self.handle_updates)
         self._step("recovery", self.recover_stuck)
-        self._step("schedule", self.sync_schedule)
-        if self.paused:
-            log.info("Paused: no drafts or scheduled posts")
-            return 0
-        self._step("drafts", self.make_drafts)
-        self._step("posting", self.post_due)
+        self._step("telegram", self.handle_updates)
         return 1 if self.errors else 0
 
 
 # ---- wiring -----------------------------------------------------------------
 def build_app(settings: Settings, dry_run: bool = False) -> App:
     from .gemini import Gemini
-    from .imagegen import ImageGen
     from .meta import Meta
     from .sheets import SheetStore
     from .storage import GitHubStorage
     from .telegram_bot import Telegram
 
-    # A dry run does everything (drafts, images, Sheet, Telegram) except publishing to Facebook/Instagram.
+    # A dry run does everything (drafts, photos, Sheet, Telegram) except publishing to Facebook/Instagram.
     store = SheetStore.from_service_account(settings.service_account_info(), settings.sheet_id)
     tg = Telegram(settings.telegram_bot_token, settings.telegram_chat_id, prefix="[DRY RUN] " if dry_run else "")
     gemini = Gemini(settings.gemini_api_key, settings.gemini_model, page_name=settings.page_name,
                     handle=settings.ig_handle)
-    imagegen = ImageGen(settings.cf_account_id, settings.cf_api_token, steps=settings.flux_steps)
     storage = GitHubStorage(settings.github_token, settings.github_repository, settings.github_branch)
     meta = Meta(settings.meta_page_token, settings.page_id, settings.ig_user_id, settings.graph_api_version)
     inbox = None
     if settings.cf_kv_namespace_id:
         from .inbox import KVInbox
         inbox = KVInbox(settings.cf_account_id, settings.cf_kv_namespace_id, settings.cf_kv_api_token)
-    return App(settings, store, tg, gemini, imagegen, storage, meta, dry_run=dry_run, inbox=inbox)
+    return App(settings, store, tg, gemini, storage, meta, dry_run=dry_run, inbox=inbox)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -500,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("Missing required secrets: %s (see README, step 6)", ", ".join(missing))
         return 2
     if args.dry_run:
-        log.info("DRY RUN: drafts, images and the Sheet are updated; nothing is published to Facebook/Instagram")
+        log.info("DRY RUN: drafts, photos and the Sheet are updated; nothing is published to Facebook/Instagram")
     try:
         app = build_app(settings, dry_run=args.dry_run)
     except Exception as exc:

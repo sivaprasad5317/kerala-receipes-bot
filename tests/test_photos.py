@@ -1,118 +1,84 @@
-"""Using your own photo from Telegram instead of an AI image."""
-from fakes import dt, make_app
+"""Matching the photo you send to the right draft."""
+from fakes import button, dt, make_app, msg, photo_msg
 
 
-def photo_msg(update_id, caption=None, as_document=False):
-    m = {"message_id": update_id, "chat": {"id": 42}}
-    if as_document:
-        m["document"] = {"file_id": "doc1", "mime_type": "image/jpeg"}
-    else:
-        m["photo"] = [{"file_id": "small"}, {"file_id": "big"}]
-    if caption is not None:
-        m["caption"] = caption
-    return {"update_id": update_id, "message": m}
+def drafts(app, *names):
+    out = []
+    for n in names:
+        r = app.store.add(n)
+        app.create_draft(r)
+        out.append(r)
+    return out
 
 
-def test_photo_with_number_replaces_draft_image_without_ai():
+def test_photo_with_number_posts_that_draft():
     app, _ = make_app(dt(7, 10))
-    r = app.store.add("Puttu")
-    app.create_draft(r)
-    ai_url, calls = r.image_url, app.imagegen.calls
-    app.router.handle(photo_msg(5, "1"))
-    assert app.tg.downloaded == "big"  # largest size
-    assert r.image_url != ai_url and app.imagegen.calls == calls
-    assert app.gemini.drafts == 1  # captions kept
-    assert r.status == "drafted" and app.tg.sent[-1][1]  # sent back with buttons
+    a, b = drafts(app, "Puttu", "Avial")
+    app.router.handle(photo_msg(5, "2", as_document=True))
+    assert b.status == "posted" and a.status == "drafted" and app.tg.downloaded == "doc1"
 
 
-def test_photo_with_dish_name_creates_post_with_captions():
+def test_reply_to_any_of_the_three_messages_works():
     app, _ = make_app(dt(7, 10))
-    app.router.handle(photo_msg(5, "Pazham pori | evening snack", as_document=True))
-    r = app.store.get(1)
-    assert r.recipe_name == "Pazham pori" and r.notes == "evening snack"
-    assert r.status == "drafted" and r.ig_caption and r.image_url
-    assert app.imagegen.calls == 0 and app.tg.downloaded == "doc1"
+    a, b = drafts(app, "Puttu", "Avial")  # messages 1-3 are Puttu, 4-6 Avial
+    app.router.handle(photo_msg(7, reply_to=1))
+    assert a.status == "posted" and b.status == "drafted"
+    app.router.handle(photo_msg(8, reply_to=6))
+    assert b.status == "posted"
 
 
-def test_photo_for_queued_recipe_by_name_reuses_row():
+def test_reply_to_unknown_message_falls_back_to_number_in_text():
     app, _ = make_app(dt(7, 10))
-    app.store.add("Avial")
-    app.router.handle(photo_msg(5, "avial"))
-    assert len(app.store.recipes()) == 1 and app.store.get(1).status == "drafted"
+    a, b = drafts(app, "Puttu", "Avial")
+    app.router.handle(photo_msg(7, reply_to={"message_id": 555, "text": "📘 Facebook #1:\n\n..."}))
+    assert a.status == "posted"
 
 
-def test_photo_without_caption_asks_for_one():
+def test_reprinted_prompt_can_be_replied_to():
+    app, _ = make_app(dt(7, 10))
+    a, b = drafts(app, "Puttu", "Avial")
+    app.router.handle(msg(9, "/prompt 1"))
+    assert app.tg.sent[-1][0].startswith("Create a realistic photo of Puttu")
+    app.router.handle(photo_msg(10, reply_to=len(app.tg.sent)))
+    assert a.status == "posted"
+
+
+def test_photo_without_caption_asks_which_draft_when_several_wait():
+    app, _ = make_app(dt(7, 10))
+    drafts(app, "Puttu", "Avial")
+    app.router.handle(photo_msg(5))
+    assert "Which draft" in app.tg.texts and "#1 Puttu" in app.tg.texts and not app.meta.ig_posts
+
+
+def test_photo_with_nothing_waiting_explains():
     app, _ = make_app(dt(7, 10))
     app.router.handle(photo_msg(5))
-    assert "caption" in app.tg.texts and not app.store.recipes()
+    assert "No draft is waiting" in app.tg.texts
+
+
+def test_photo_with_dish_name_writes_captions_then_waits_for_post_button():
+    app, _ = make_app(dt(7, 10))
+    app.router.handle(photo_msg(5, "Pazham pori | evening snack"))
+    r = app.store.get(1)
+    assert r.recipe_name == "Pazham pori" and r.notes == "evening snack"
+    assert r.ig_caption and r.image_url and r.status == "drafted" and not app.meta.ig_posts
+    labels = [b["callback_data"] for row in app.tg.sent[-1][1] for b in row]
+    assert labels[0] == "post:1"
+    app.router.handle(button(6, "post:1"))
+    assert r.status == "posted"
 
 
 def test_photo_for_posted_recipe_is_refused():
     app, _ = make_app(dt(7, 10))
     r = app.store.add("Puttu")
     app.store.update(r, status="posted", ig_post_url="x", fb_post_url="y")
-    app.tg.updates = [photo_msg(5, "1")]
-    app.handle_updates()
+    app.router.handle(photo_msg(5, "1"))
     assert "already posted" in app.tg.texts
 
 
-# ---- approve by text, own-image mode, ChatGPT prompt -----------------------------
-from fakes import button, msg  # noqa: E402
-
-
-def test_typing_approve_approves_latest_draft():
+def test_old_drafts_still_take_a_photo():
     app, _ = make_app(dt(7, 10))
-    a, b = app.store.add("Puttu"), app.store.add("Avial")
-    app.create_draft(a)
-    app.create_draft(b)
-    app.tg.updates = [msg(1, "Approve")]
-    app.handle_updates()
-    assert b.status == "approved" and a.status == "drafted"
-    assert "Approved #2 Avial" in app.tg.texts
-    app.tg.updates = [msg(2, "approve 1")]
-    app.handle_updates()
-    assert a.status == "approved"
-
-
-def test_approve_button_reply():
-    app, _ = make_app(dt(7, 10))
-    r = app.store.add("Puttu")
-    app.create_draft(r)
-    app.router.handle(button(3, "approve:1"))
-    assert r.status == "approved" and "today 13:00 IST" in app.tg.texts
-
-
-def test_draft_includes_chatgpt_prompt():
-    app, _ = make_app(dt(7, 10))
-    app.create_draft(app.store.add("Puttu"))
-    caption = app.tg.photos[-1][1]
-    assert "ChatGPT" in caption and "caption 1" in caption and "banana leaf" in caption
-
-
-def test_own_images_mode_waits_for_your_photo():
-    app, _ = make_app(dt(7, 10))
-    app.tg.updates = [msg(1, "/images own")]
-    app.handle_updates()
-    assert app.own_images
-    r = app.store.add("Puttu")
-    app.run()
-    assert app.imagegen.calls == 0 and r.status == "drafted" and not r.image_url
-    assert "No image yet" in app.tg.texts and "ChatGPT" in app.tg.texts
-    app.run()
-    assert app.gemini.drafts == 2  # one per run, for the two slots, then it waits
-    app.router.handle(button(5, "approve:1"))
-    assert r.status == "drafted" and "has no image yet" in app.tg.texts
-    app.router.handle(photo_msg(6, "1"))
-    assert r.image_url and r.status == "drafted"
-    app.router.handle(msg(7, "/approve 1"))
-    assert r.status == "approved"
-
-
-def test_own_images_with_auto_approve_schedules_once_photo_arrives():
-    app, _ = make_app(dt(7, 10))
-    app.store.set_configs({"image_source": "own", "auto_approve": "true"})
-    r = app.store.add("Puttu")
-    app.create_draft(r)
-    assert r.status == "drafted"
-    app.router.handle(photo_msg(6, "1"))
-    assert r.status == "approved" and r.post_date == "2026-12-07 13:00"
+    (r,) = drafts(app, "Puttu")
+    app.store.update(r, status="approved", image_url="https://old/ai.jpg")  # from the old version
+    app.router.handle(photo_msg(5, "1"))
+    assert r.status == "posted" and r.image_url != "https://old/ai.jpg"

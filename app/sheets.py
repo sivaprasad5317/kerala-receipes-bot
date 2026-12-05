@@ -10,7 +10,7 @@ import logging
 from datetime import datetime
 from typing import Protocol
 
-from .config import DEFAULT_MAX_POSTS, DEFAULT_SLOTS, IST
+from .config import IST
 from .models import RECIPE_HEADERS, STATUSES, Recipe
 
 log = logging.getLogger(__name__)
@@ -21,20 +21,13 @@ CONFIG_HEADERS = ["key", "value"]
 
 DEFAULT_CONFIG = {
     "telegram_update_offset": "0",
-    "max_posts_per_day": str(DEFAULT_MAX_POSTS),
-    "post_slots": DEFAULT_SLOTS,
-    "paused": "false",
-    "auto_approve": "false",
-    "image_source": "ai",      # "ai" = Cloudflare FLUX, "own" = you send photos (e.g. from ChatGPT)
     "post_log": "",
     "gemini_calls": "0",
     "gemini_day": "",
-    "images": "0",
-    "images_day": "",
 }
 
 # Config keys a --dry-run may still write: these track real free-tier usage.
-USAGE_KEYS = {"gemini_calls", "gemini_day", "images", "images_day"}
+USAGE_KEYS = {"gemini_calls", "gemini_day"}
 
 
 class Worksheet(Protocol):

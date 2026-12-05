@@ -1,11 +1,8 @@
 name: Kerala recipes bot
 
 on:
-  schedule:
-    # Every 5 minutes (GitHub's minimum) from 06:00 to 23:00 IST. IST = UTC + 5:30, so:
-    - cron: "30-55/5 0 * * *"   # 06:00 ... 06:25 IST
-    - cron: "*/5 1-16 * * *"    # 06:30 ... 22:25 IST
-    - cron: "0-30/5 17 * * *"   # 22:30 ... 23:00 IST
+  # No timer: the instant-reply Worker starts a run whenever you message the bot on Telegram.
+  # You can also start one by hand: Actions → Kerala recipes bot → Run workflow.
   workflow_dispatch:
     inputs:
       command:
@@ -27,7 +24,7 @@ on:
         default: "manual"
 
 permissions:
-  contents: write   # commit images to images/
+  contents: write   # commit your photos to images/
 
 concurrency:
   group: kerala-recipes-bot

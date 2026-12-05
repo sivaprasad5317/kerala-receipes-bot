@@ -10,14 +10,13 @@ import logging
 from datetime import datetime, timedelta
 from typing import Callable
 
-from .config import PACIFIC, UTC, IST
+from .config import IST, PACIFIC
 
 log = logging.getLogger(__name__)
 
 KINDS = {
     # kind: (count key, day key, timezone the provider's day resets in, label)
     "gemini": ("gemini_calls", "gemini_day", PACIFIC, "Gemini calls"),
-    "image": ("images", "images_day", UTC, "Images"),
 }
 
 

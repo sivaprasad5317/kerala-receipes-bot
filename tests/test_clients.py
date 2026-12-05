@@ -10,7 +10,7 @@ from PIL import Image
 
 from app import http
 from app.gemini import Gemini, GeminiError
-from app.imagegen import ImageGen, ImageGenError, build_prompt, smart_fit, to_post_jpeg
+from app.imagegen import smart_fit, to_post_jpeg
 from app.meta import Meta, MetaError
 from app.models import Recipe
 from app.storage import GitHubStorage, StorageError
@@ -89,34 +89,7 @@ def test_gemini_http_error_has_no_key():
     assert "abc123" not in str(e.value)
 
 
-# ---- Cloudflare Workers AI ------------------------------------------------------
-CF_URL = "https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/black-forest-labs/flux-1-schnell"
-
-
-@responses.activate
-def test_imagegen_decodes_base64_and_sends_style_suffix():
-    responses.post(CF_URL, json={"success": True, "result": {"image": base64.b64encode(png_bytes()).decode()}})
-    raw = ImageGen("acc", "cf-token", steps=6).generate("Appam with stew")
-    assert Image.open(io.BytesIO(raw)).size == (1024, 1024)
-    body = json.loads(responses.calls[0].request.body)
-    assert body["steps"] == 6 and body["prompt"].startswith("Appam with stew. Candid, true-to-life photo")
-    assert "no hands" in body["prompt"].lower()
-    assert responses.calls[0].request.headers["Authorization"] == "Bearer cf-token"
-
-
-@responses.activate
-def test_imagegen_retries_5xx_then_reports_error():
-    for _ in range(3):
-        responses.post(CF_URL, json={"success": False, "errors": [{"message": "Capacity"}]}, status=503)
-    with pytest.raises(ImageGenError, match="Capacity"):
-        ImageGen("acc", "t").generate("x")
-    assert len(responses.calls) == 3
-
-
-def test_prompt_is_capped_at_model_limit():
-    assert len(build_prompt("word " * 1000)) <= 2048
-
-
+# ---- photo processing ---------------------------------------------------------
 @pytest.mark.parametrize("size", [(1024, 1024), (1344, 768), (768, 1344), (500, 300)])
 def test_post_jpeg_is_1080x1350(size):
     jpeg = to_post_jpeg(png_bytes(size), "@testpage")

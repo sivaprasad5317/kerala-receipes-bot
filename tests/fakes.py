@@ -59,7 +59,7 @@ class FakeTG:
         self.removed: list[int] = []
         self._real = Telegram("1:x", chat_id)
 
-    def send(self, text, buttons=None):
+    def send(self, text, buttons=None, plain=False):
         self.sent.append((text, buttons))
         return len(self.sent)
 
@@ -106,17 +106,6 @@ class FakeGemini:
         return DishSuggestion(recipe_name=f"Gemini Dish {self.suggestions}", malayalam_name="ടെസ്റ്റ്")
 
 
-class FakeImageGen:
-    def __init__(self):
-        self.on_call = lambda: None
-        self.calls = 0
-
-    def generate(self, prompt):
-        self.on_call()
-        self.calls += 1
-        return png_bytes()
-
-
 class FakeStorage:
     def __init__(self):
         self.uploads: list[str] = []
@@ -152,18 +141,25 @@ class FakeMeta:
         return f"https://instagram.com/p/{len(self.ig_posts)}"
 
 
-def make_app(now: datetime, settings: Settings | None = None, dry_run=False,
-             slots: str | None = "13:00,19:30", limit: int | None = 2):
-    """Logic tests pin a simple 2-slot day; pass slots=None, limit=None for the real defaults."""
+def make_app(now: datetime, settings: Settings | None = None, dry_run=False):
     clock = Clock(now)
     store = SheetStore.in_memory()
-    if slots is not None:
-        store.set_config("post_slots", slots)
-    if limit is not None:
-        store.set_config("max_posts_per_day", limit)
-    app = App(settings or full_settings(), store, FakeTG(), FakeGemini(), FakeImageGen(), FakeStorage(),
-              FakeMeta(), now_fn=clock, dry_run=dry_run)
+    app = App(settings or full_settings(), store, FakeTG(), FakeGemini(), FakeStorage(), FakeMeta(),
+              now_fn=clock, dry_run=dry_run)
     return app, clock
+
+
+def photo_msg(update_id, caption=None, as_document=False, reply_to=None):
+    m = {"message_id": update_id, "chat": {"id": 42}}
+    if as_document:
+        m["document"] = {"file_id": "doc1", "mime_type": "image/jpeg"}
+    else:
+        m["photo"] = [{"file_id": "small"}, {"file_id": "big"}]
+    if caption is not None:
+        m["caption"] = caption
+    if reply_to is not None:
+        m["reply_to_message"] = reply_to if isinstance(reply_to, dict) else {"message_id": reply_to}
+    return {"update_id": update_id, "message": m}
 
 
 def msg(update_id: int, text: str, chat_id: int = 42) -> dict:

@@ -18,13 +18,12 @@ class TelegramError(Exception):
     pass
 
 
-def draft_buttons(recipe_id: int) -> list[list[dict]]:
-    return [
-        [{"text": "✅ Approve", "callback_data": f"approve:{recipe_id}"},
-         {"text": "🖼 New image", "callback_data": f"newimg:{recipe_id}"}],
-        [{"text": "✍️ New caption", "callback_data": f"newcap:{recipe_id}"},
-         {"text": "⏭ Skip", "callback_data": f"skip:{recipe_id}"}],
-    ]
+def draft_buttons(recipe_id: int, post: bool = False) -> list[list[dict]]:
+    row = [{"text": "✍️ New caption", "callback_data": f"newcap:{recipe_id}"},
+           {"text": "⏭ Skip", "callback_data": f"skip:{recipe_id}"}]
+    if post:
+        return [[{"text": "📤 Post now", "callback_data": f"post:{recipe_id}"}], row]
+    return [row]
 
 
 def split_text(text: str, limit: int = TEXT_LIMIT) -> list[str]:
@@ -90,11 +89,12 @@ class Telegram:
         return resp.content
 
     # ---- sending ------------------------------------------------------------
-    def send(self, text: str, buttons: list[list[dict]] | None = None) -> int | None:
+    def send(self, text: str, buttons: list[list[dict]] | None = None, plain: bool = False) -> int | None:
+        """plain=True leaves out the [DRY RUN] prefix (for text you copy, like the image prompt)."""
         if not self.enabled:
             log.info("Telegram not configured; message: %s", text[:200])
             return None
-        chunks = split_text(self.prefix + text)
+        chunks = split_text(text if plain else self.prefix + text)
         message_id = None
         for i, chunk in enumerate(chunks):
             data = {"chat_id": self.chat_id, "text": chunk, "disable_web_page_preview": "true"}

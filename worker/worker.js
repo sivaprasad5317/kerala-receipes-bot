@@ -20,7 +20,7 @@
  * Links (replace KEY with your WEBHOOK_SECRET):
  *   /check?key=KEY     checks every setting and shows what to fix
  *   /setup?key=KEY     connects Telegram to this Worker (runs the checks first)
- *   /teardown?key=KEY  disconnects (back to 5-minute polling)
+ *   /teardown?key=KEY  disconnects Telegram from this Worker (the bot then only runs when started on GitHub)
  */
 
 const TTL_SECONDS = 2 * 24 * 3600; // Telegram itself only keeps updates ~24h
@@ -140,7 +140,7 @@ async function adminPage(url, env, action) {
   }
   if (action === "teardown") {
     const r = await telegram(env, "deleteWebhook", { drop_pending_updates: false });
-    return textResponse(r.ok ? "✅ Disconnected. The bot is back to checking Telegram every 5 minutes."
+    return textResponse(r.ok ? "✅ Disconnected. The bot now only runs when you start it on GitHub (Actions → Run workflow)."
                              : `❌ Telegram said: ${r.description}`);
   }
   if (action === "setup") {
@@ -202,7 +202,7 @@ export default {
     ctx.waitUntil(startGitHubRun(env).then((run) => {
       if (!run.ok) {
         return notify(env, `⚠️ Instant replies: couldn't start the bot on GitHub (HTTP ${run.status}). ${run.hint}\n`
-          + "Your message is saved and will be handled by the next scheduled run (6 AM–11 PM IST).");
+          + "Your message is saved: once that's fixed, send me anything and I'll handle it.");
       }
     }).catch((e) => notify(env, `⚠️ Instant replies: couldn't reach GitHub (${e}).`)));
     return new Response("ok");

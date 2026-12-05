@@ -1,6 +1,5 @@
-"""Instant-reply inbox (Workers KV, filled by worker/worker.js) and schedule control commands."""
+"""Instant-reply inbox (Workers KV, filled by worker/worker.js), /post and /delete."""
 import json
-import re
 
 import pytest
 import responses
@@ -59,53 +58,37 @@ class FakeInbox:
 
 def test_app_uses_inbox_instead_of_get_updates():
     app, _ = make_app(dt(7, 10), settings=full_settings(trigger_source="telegram"))
-    app.inbox = FakeInbox([msg(1, "/add Puttu"), msg(2, "/pause", chat_id=999)])
+    app.inbox = FakeInbox([msg(1, "/idea Puttu"), msg(2, "/idea Avial", chat_id=999)])
     app.tg.get_updates = lambda offset: pytest.fail("getUpdates must not be used with the Worker")
     assert app.handle_updates() == 1
     assert app.inbox.waited is True and app.inbox.deleted == ["upd:000000000001", "upd:000000000002"]
-    assert app.store.get(1).recipe_name == "Puttu" and app.store.config("paused") == "false"
+    assert [r.recipe_name for r in app.store.recipes()] == ["Puttu"]
 
 
-# ---- post now / cancel / delete --------------------------------------------------
+# ---- /post retry and /delete ------------------------------------------------------
 def drafted(app, name="Puttu"):
     r = app.store.add(name)
     app.create_draft(r)
     return r
 
 
-def test_plain_post_now_publishes_immediately():
+def test_post_needs_a_photo_first():
     app, _ = make_app(dt(7, 10))
     r = drafted(app)
-    app.router.handle(msg(1, "post 1 now"))
-    assert r.status == "posted" and len(app.meta.ig_posts) == 1
+    app.router.handle(msg(1, "post 1"))
+    assert "no photo yet" in app.tg.texts and r.status == "drafted" and not app.meta.ig_posts
 
 
-def test_cancel_takes_post_off_schedule_but_keeps_draft():
+def test_delete_drops_a_draft():
     app, _ = make_app(dt(7, 10))
     r = drafted(app)
-    app.router.handle(msg(1, "/approve 1"))
-    assert r.post_date == "2026-12-07 13:00"
-    app.router.handle(msg(2, "cancel 1"))
-    assert r.status == "drafted" and r.post_date == "" and r.ig_caption
-    assert "off the schedule" in app.tg.texts
-    app.router.handle(msg(3, "/cancel 1"))
-    assert "isn't scheduled" in app.tg.texts
-
-
-def test_delete_removes_scheduled_post_and_frees_slot():
-    app, _ = make_app(dt(7, 10))
-    a, b = drafted(app, "A"), drafted(app, "B")
-    for i in (1, 2):
-        app.router.handle(msg(i, f"/approve {i}"))
-    assert b.post_date == "2026-12-07 19:30"
-    app.router.handle(msg(3, "delete 1"))
-    assert a.status == "skipped" and "removed" in app.tg.texts
-    assert b.post_date == "2026-12-07 13:00"  # moves up into the freed slot
+    app.router.handle(msg(1, "delete 1"))
+    assert r.status == "skipped" and "dropped" in app.tg.texts
 
 
 def test_delete_published_post_explains():
     app, _ = make_app(dt(7, 10))
     r = drafted(app)
-    app.router.handle(msg(1, "/post 1 now"))
+    app.store.update(r, status="posted", ig_post_url="x", fb_post_url="y")
     app.router.handle(msg(2, "/delete 1"))
     assert "already published" in app.tg.texts and r.status == "posted"

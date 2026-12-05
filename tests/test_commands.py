@@ -10,48 +10,38 @@ def run_cmd(app, text):
 def test_help_lists_commands():
     app, _ = make_app(dt(7, 10))
     out = run_cmd(app, "/help")
-    for c in ("/add", "/queue", "/next", "/post", "/editig", "/editfb", "/skip", "/limit", "/slots",
-              "/pause", "/resume", "/autoapprove", "/status"):
+    for c in ("/new", "/add", "/idea", "/queue", "/prompt", "/post", "/editig", "/editfb", "/delete", "/status"):
         assert c in out
+    for gone in ("/slots", "/limit", "/approve", "/pause"):
+        assert gone not in out
 
 
-def test_add_with_notes_and_duplicate():
+def test_new_drafts_next_idea_or_several():
     app, _ = make_app(dt(7, 10))
-    assert "Queued #1 Kappa biriyani" in run_cmd(app, "/add Kappa biriyani | Kottayam style")
-    assert app.store.get(1).notes == "Kottayam style"
-    assert "already" in run_cmd(app, "/add kappa BIRIYANI")
+    app.store.add("Avial")
+    run_cmd(app, "new")
+    assert app.store.get(1).status == "drafted"
+    run_cmd(app, "/new 2")
+    assert app.gemini.suggestions == 2 and len(app.waiting_for_photo()) == 3
+    assert "1 to 5" in run_cmd(app, "/new 9")
 
 
-def test_limit_show_set_and_validate():
+def test_add_drafts_now_and_idea_saves_for_later():
     app, _ = make_app(dt(7, 10))
-    assert "2 scheduled posts/day" in run_cmd(app, "/limit")
-    assert "Limit set to 3" in run_cmd(app, "/limit 3")
-    assert "add times with /slots" in app.tg.texts
-    assert app.store.config("max_posts_per_day") == "3"
-    assert "1 to 25" in run_cmd(app, "/limit 26")
-    assert "1 to 25" in run_cmd(app, "/limit 0")
-    assert "1 to 25" in run_cmd(app, "/limit lots")
-    assert app.store.config("max_posts_per_day") == "3"
+    run_cmd(app, "/add Kappa biriyani | Kottayam style")
+    r = app.store.get(1)
+    assert r.status == "drafted" and r.notes == "Kottayam style" and r.ig_caption
+    out = run_cmd(app, "/add kappa BIRIYANI")  # already drafted: resend it
+    assert app.gemini.drafts == 1 and r.ig_caption in out
+    assert "Saved #2 Avial" in run_cmd(app, "/idea Avial")
+    assert app.store.get(2).status == "queued"
+    assert "already" in run_cmd(app, "/idea avial")
 
 
-def test_slots_set_and_validate():
+def test_retired_commands_explain():
     app, _ = make_app(dt(7, 10))
-    assert "13:00,19:30" in run_cmd(app, "/slots")
-    assert "Slots set to 08:30,12:00,18:45" in run_cmd(app, "/slots 18:45, 08:30,12:00")
-    assert "not a valid time" in run_cmd(app, "/slots 7pm")
-    assert "outside 06:00-23:00" in run_cmd(app, "/slots 02:00")
-    assert app.store.config("post_slots") == "08:30,12:00,18:45"
-
-
-def test_pause_resume_autoapprove():
-    app, _ = make_app(dt(7, 10))
-    run_cmd(app, "/pause")
-    assert app.paused
-    run_cmd(app, "/resume")
-    assert not app.paused
-    run_cmd(app, "/autoapprove on")
-    assert app.auto_approve
-    assert "Use /autoapprove on or off" in run_cmd(app, "/autoapprove maybe")
+    assert "No approval step" in run_cmd(app, "/approve 1")
+    assert "no schedule" in run_cmd(app, "/slots 09:00")
 
 
 def test_edit_captions_keep_newlines_and_validate():
@@ -66,49 +56,29 @@ def test_edit_captions_keep_newlines_and_validate():
     assert r.ig_caption == "New caption #kerala"
 
 
-def test_post_schedules_at_next_free_slot():
-    app, clock = make_app(dt(7, 14, 30))
-    r = app.store.add("Puttu")
-    app.create_draft(r)
-    assert "today 19:30 IST" in run_cmd(app, "/post 1")
-    clock.now = dt(7, 19, 40)  # slot just passed, cron is late: say so plainly
-    assert "next run" in run_cmd(app, "/queue")
-    assert r.status == "approved"
-    assert "No recipe #9" in run_cmd(app, "/post 9")
-
-
-def test_skip_and_queue_and_status():
+def test_queue_and_status():
     app, _ = make_app(dt(7, 10))
-    for name in ("A", "B", "C", "D"):
-        app.create_draft(app.store.add(name))
-    for i in (1, 2, 3):
-        run_cmd(app, f"/post {i}")
-    run_cmd(app, "/skip 4")
-    assert app.store.get(4).status == "skipped"
-    q = run_cmd(app, "/queue")
-    assert "posting today" in q and "Rolled over" in q and "#3 C: tomorrow 13:00" in q
-    s = run_cmd(app, "/status")
-    assert "Scheduled posts in last 24h: 0/2 · manual extras: 0" in s and "Rolled over to later days: 1" in s
-    assert "Gemini calls 4/15" in s and "Images 4/20" in s and "Paused: no" in s
+    app.create_draft(app.store.add("Puttu"))
+    app.store.add("Avial")
+    out = run_cmd(app, "queue")
+    assert "waiting for your photo" in out and "#1 Puttu" in out and "#2 Avial" in out
+    out = run_cmd(app, "/status")
+    assert "Drafts waiting for your photo: 1" in out and "Saved ideas: 1" in out and "Gemini" in out
 
 
-def test_buttons_new_image_new_caption_skip():
+def test_buttons_new_caption_skip_and_old_buttons():
     app, _ = make_app(dt(7, 10))
     r = app.store.add("Puttu")
     app.create_draft(r)
-    first_url = r.image_url
-    app.router.handle(button(2, "newimg:1"))
-    assert r.image_url != first_url and r.image_url.endswith(".jpg")  # fresh name, no stale cache
-    app.router.handle(button(3, "newcap:1"))
-    assert app.gemini.drafts == 2
+    app.router.handle(button(2, "newcap:1"))
+    assert app.gemini.drafts == 2 and app.tg.removed == [99]
+    app.router.handle(button(3, "approve:1"))
+    assert "old version" in app.tg.texts
     app.router.handle(button(4, "skip:1"))
     assert r.status == "skipped"
-    app.router.handle(button(5, "approve:1"))
-    assert "already skipped" in app.tg.texts
-    assert 99 in app.tg.removed
 
 
 def test_unknown_command():
     app, _ = make_app(dt(7, 10))
-    assert "Unknown command" in run_cmd(app, "/dance")
-    assert "/help" in run_cmd(app, "hello")
+    assert "Unknown command" in run_cmd(app, "/foo")
+    assert "/help" in run_cmd(app, "hello there")

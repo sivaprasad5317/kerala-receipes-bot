@@ -1,258 +1,157 @@
-"""App-level flow: drafting, approval, slot posting, rollover, limits, idempotency."""
-from fakes import button, dt, make_app, msg
+"""App-level flow: drafts on command, your photo -> immediate post, failures, safety cap, dry run."""
+from fakes import dt, make_app, msg, photo_msg
 
 from app import scheduler as sch
+from app.config import HARD_DAILY_CAP
 
 
-def queue(app, *names):
-    return [app.store.add(n) for n in names]
+def new_draft(app, name="Puttu"):
+    r = app.store.add(name)
+    app.create_draft(r)
+    return r
 
 
-def draft_and_approve(app, n):
-    for r in queue(app, *[f"Dish {i}" for i in range(n)]):
-        app.create_draft(r)
-        app.store.update(r, status="approved")
-    app.sync_schedule()
+def drafted_with_photo(app, name="Puttu"):
+    """A draft whose photo has arrived (bypasses posting so tests can control it)."""
+    r = new_draft(app, name)
+    app.store.update(r, image_url=f"https://raw.githubusercontent.com/me/repo/main/images/{r.id}.jpg")
+    return r
 
 
 # ---- drafting ---------------------------------------------------------------
-def test_only_drafts_enough_for_upcoming_slots():
+def test_draft_is_three_messages_prompt_alone_last():
     app, _ = make_app(dt(7, 10))
-    queue(app, "Puttu", "Appam", "Avial", "Sambar")
-    app.run()
-    assert len(app.store.by_status("drafted")) == 1 and app.imagegen.calls == 1  # one image per run
-    app.run()
-    assert len(app.store.by_status("drafted")) == 2   # 13:00 + 19:30 today
-    assert app.gemini.drafts == 2 and app.imagegen.calls == 2
-    app.run()  # still waiting for approval: nothing new, nothing wasted
-    assert app.gemini.drafts == 2
+    r = new_draft(app)
+    texts = [t for t, _ in app.tg.sent]
+    assert len(texts) == 3 and not app.tg.photos
+    assert texts[0].startswith("📝 #1 Puttu") and r.ig_caption in texts[0]
+    assert "#1" in texts[1] and r.fb_caption in texts[1] and app.tg.sent[1][1]  # buttons
+    prompt = texts[2]
+    assert prompt.startswith("Create a realistic photo of Puttu on a banana leaf")
+    assert "ChatGPT" not in prompt and "send" not in prompt.lower() and "#1" not in prompt
+    assert r.status == "drafted" and not r.image_url and r.image_prompt
 
 
-def test_draft_is_sent_with_buttons_and_saved():
+def test_buttons_are_new_caption_and_skip_only():
     app, _ = make_app(dt(7, 10))
-    r = queue(app, "Puttu")[0]
-    app.create_draft(r)
-    assert r.status == "drafted" and r.image_url.endswith("/images/2026/12/1.jpg")
-    assert r.ig_caption and r.fb_caption and r.image_prompt
-    assert app.tg.photos and "Puttu" in app.tg.photos[0][1]
-    buttons = app.tg.sent[-1][1]
-    labels = [b["text"] for row in buttons for b in row]
-    assert labels == ["✅ Approve", "🖼 New image", "✍️ New caption", "⏭ Skip"]
+    new_draft(app)
+    labels = [b["callback_data"] for row in app.tg.sent[1][1] for b in row]
+    assert labels == ["newcap:1", "skip:1"]
 
 
 def test_empty_queue_asks_gemini_for_a_dish():
     app, _ = make_app(dt(7, 10))
     r = app.create_draft()
-    assert r.recipe_name == "Gemini Dish 1"
-    assert app.store.config("gemini_calls") == "2"  # suggestion + draft
+    assert r.recipe_name == "Gemini Dish 1" and app.gemini.suggestions == 1
 
 
-def test_paused_makes_no_drafts_or_posts():
+def test_nothing_happens_on_its_own():
     app, _ = make_app(dt(7, 10))
-    queue(app, "Puttu")
-    app.store.set_config("paused", "true")
-    app.run()
-    assert app.gemini.drafts == 0
+    app.store.add("Puttu")
+    drafted_with_photo(app, "Avial")
+    app.tg.sent.clear()
+    assert app.run() == 0
+    assert app.gemini.drafts == 1 and not app.meta.ig_posts and not app.tg.sent
 
 
-def test_image_quota_stops_before_any_gemini_call_and_alerts():
+def test_gemini_limit_stops_before_drafting():
     app, _ = make_app(dt(7, 10))
-    app.store.set_configs({"images": 20, "images_day": "2026-12-07"})  # UTC day
-    queue(app, "Puttu")
-    app.run()
-    assert app.gemini.drafts == 0 and app.imagegen.calls == 0
-    assert "safe limit" in app.tg.texts
-    app.run()  # alert is not repeated every 15 minutes
-    assert app.tg.texts.count("safe limit") == 1
+    app.store.set_configs({"gemini_calls": 15, "gemini_day": "2026-12-06"})  # Pacific date
+    app.store.add("Puttu")
+    app.tg.updates = [msg(1, "/new")]
+    app.handle_updates()
+    assert app.gemini.drafts == 0 and "safe limit" in app.tg.texts
 
 
 def test_gemini_counter_resets_on_new_pacific_day():
-    app, clock = make_app(dt(7, 10))  # 7 Dec 10:00 IST = 6 Dec Pacific
+    app, clock = make_app(dt(7, 10))
     app.store.set_configs({"gemini_calls": 15, "gemini_day": "2026-12-06"})
-    assert not app.usage.has("gemini")
-    clock.now = dt(7, 14)  # 7 Dec 00:30 Pacific
-    assert app.usage.has("gemini") and app.usage.used("gemini") == 0
+    clock.now = dt(7, 14)  # 00:30 Pacific on the 7th
+    new_draft(app)
+    assert app.store.config("gemini_calls") == "1"
 
 
-def test_auto_approve_schedules_immediately():
+# ---- your photo -> post ---------------------------------------------------------
+def test_reply_with_photo_posts_immediately():
     app, _ = make_app(dt(7, 10))
-    app.store.set_config("auto_approve", "true")
-    r = queue(app, "Puttu")[0]
-    app.create_draft(r)
-    assert r.status == "approved" and r.post_date == "2026-12-07 13:00"
-
-
-# ---- approval & posting -------------------------------------------------------
-def test_approve_button_then_post_at_slot():
-    app, clock = make_app(dt(7, 10))
-    r = queue(app, "Puttu")[0]
-    app.create_draft(r)
-    app.tg.updates = [button(1, f"approve:{r.id}")]
-    app.run()
-    assert r.status == "approved" and r.post_date == "2026-12-07 13:00"
-    assert "today 13:00 IST" in app.tg.texts
-    assert app.meta.fb_posts == []  # not yet
-
-    clock.now = dt(7, 13, 7)  # cron runs a bit late
-    app.run()
-    assert r.status == "posted"
-    assert r.ig_post_url == "https://instagram.com/p/1" and r.fb_post_url == "https://facebook.com/p/1"
-    assert r.post_date == "2026-12-07 13:00"
-    assert "🎉 Posted" in app.tg.texts and "instagram.com/p/1" in app.tg.texts
-    assert sch.parse_post_log(app.store.config("post_log")) == [dt(7, 13)]
-
-    app.run()  # idempotent: never double-posts
-    assert len(app.meta.fb_posts) == 1 and len(app.meta.ig_posts) == 1
-
-
-def test_extra_approved_posts_roll_over_and_post_next_day():
-    app, clock = make_app(dt(7, 10))
-    draft_and_approve(app, 3)
-    dates = sorted(r.post_date for r in app.store.by_status("approved"))
-    assert dates == ["2026-12-07 13:00", "2026-12-07 19:30", "2026-12-08 13:00"]
-
-    for now in (dt(7, 13, 5), dt(7, 19, 35), dt(7, 22)):
-        clock.now = now
-        app.run()
-    assert len(app.meta.ig_posts) == 2  # daily limit respected
-    clock.now = dt(8, 13, 4)
-    app.run()
-    assert len(app.meta.ig_posts) == 3
-
-
-def test_limit_one_spreads_posts_one_per_day():
-    app, clock = make_app(dt(7, 10))
-    app.store.set_config("max_posts_per_day", 1)
-    draft_and_approve(app, 2)
-    assert sorted(r.post_date for r in app.store.by_status("approved")) == \
-        ["2026-12-07 13:00", "2026-12-08 13:00"]
+    r = new_draft(app)
+    prompt_msg_id = len(app.tg.sent)  # FakeTG returns the message count as id
+    app.tg.updates = [photo_msg(5, reply_to=prompt_msg_id)]
+    app.handle_updates()
+    assert r.status == "posted" and r.image_url and r.ig_post_url and r.fb_post_url
+    assert app.meta.ig_posts == [r.image_url] and app.gemini.drafts == 1  # captions kept
+    assert "🎉 Posted #1 Puttu" in app.tg.texts and app.tg.downloaded == "big"
+    assert len(app.posted_times()) == 1
 
 
 def test_one_platform_fails_other_still_posts_and_retry_fixes_only_missing():
-    app, clock = make_app(dt(7, 10))
-    draft_and_approve(app, 1)
+    app, _ = make_app(dt(7, 10))
+    r = drafted_with_photo(app)
     app.meta.fb_fail = "(#200) permissions error"
-    clock.now = dt(7, 13, 2)
-    app.run()
-    r = app.store.get(1)
+    app.router.handle(msg(1, "/post 1"))
     assert r.status == "posted" and r.ig_post_url and not r.fb_post_url
     assert "Facebook" in r.error and "permissions error" in app.tg.texts
-
     app.meta.fb_fail = None
-    app.tg.updates = [msg(5, "/post 1 now")]
-    app.run()
+    app.router.handle(msg(2, "/post 1"))
     assert r.fb_post_url and not r.error
     assert len(app.meta.ig_posts) == 1  # IG not posted twice
     assert len(app.posted_times()) == 1  # retry isn't a new post
 
 
-def test_both_platforms_fail_marks_failed():
-    app, clock = make_app(dt(7, 10))
-    draft_and_approve(app, 1)
+def test_both_platforms_fail_marks_failed_and_new_photo_retries():
+    app, _ = make_app(dt(7, 10))
+    r = new_draft(app)
     app.meta.fb_fail = app.meta.ig_fail = "boom"
-    clock.now = dt(7, 13, 2)
-    app.run()
-    assert app.store.get(1).status == "failed"
-    assert app.posted_times() == []
+    app.router.handle(photo_msg(5, "1"))
+    assert r.status == "failed" and app.posted_times() == []
+    app.meta.fb_fail = app.meta.ig_fail = None
+    app.router.handle(photo_msg(6))  # the only draft waiting: no caption needed
+    assert r.status == "posted"
 
 
 def test_instagram_skipped_when_publishing_quota_near():
-    app, clock = make_app(dt(7, 10))
-    draft_and_approve(app, 1)
+    app, _ = make_app(dt(7, 10))
+    r = drafted_with_photo(app)
     app.meta.ig_quota = (46, 50)
-    clock.now = dt(7, 13, 2)
-    app.run()
-    r = app.store.get(1)
-    assert r.fb_post_url and not r.ig_post_url
-    assert "quota" in r.error
+    app.router.handle(msg(1, "/post 1"))
+    assert r.fb_post_url and not r.ig_post_url and "quota" in r.error
 
 
-def test_post_now_goes_out_even_when_daily_slots_are_full():
-    app, clock = make_app(dt(7, 20))
-    app.store.set_config("post_log", "2026-12-07 13:00,2026-12-07 19:30")  # 2/2 scheduled done
-    draft_and_approve(app, 1)
-    app.tg.updates = [msg(1, "/post 1 now")]
-    app.handle_updates()
-    assert len(app.meta.ig_posts) == 1 and "🎉 Posted" in app.tg.texts
-    assert app.store.config("post_log").endswith("2026-12-07 20:00 manual")
-
-
-def test_post_now_stops_at_hard_cap():
-    app, clock = make_app(dt(7, 23))
-    times = [f"2026-12-07 {6 + i // 2:02d}:{30 * (i % 2):02d} manual" for i in range(25)]  # 06:00..18:00
-    app.store.set_config("post_log", ",".join(times))
-    assert len(app.posted_times()) == 25
-    draft_and_approve(app, 1)
-    app.tg.updates = [msg(1, "/post 1 now")]
-    app.handle_updates()
-    assert "Safety cap reached" in app.tg.texts and app.meta.ig_posts == []
-
-
-def test_manual_posts_do_not_take_daily_slots():
+def test_safety_cap_blocks_posting():
     app, clock = make_app(dt(7, 10))
-    draft_and_approve(app, 3)
-    app.tg.updates = [msg(1, "/post 3 now")]
-    app.handle_updates()
-    assert len(app.meta.ig_posts) == 1
-    plan = {r.id: d for r, d in app.sync_schedule()}
-    assert plan[1] == dt(7, 13) and plan[2] == dt(7, 19, 30)  # both slots still free today
-    assert "manual extras: 1" in (app.router.cmd_status("") or "")
-
-
-def test_default_four_slots_a_day():
-    app, clock = make_app(dt(7, 7), slots=None, limit=None)
-    assert app.max_posts == 4
-    draft_and_approve(app, 6)
-    dates = sorted(r.post_date for r in app.store.by_status("approved"))
-    assert dates == ["2026-12-07 09:00", "2026-12-07 13:00", "2026-12-07 16:00", "2026-12-07 21:00",
-                     "2026-12-08 09:00", "2026-12-08 13:00"]
-
-
-def test_default_drafts_fill_upcoming_slots_one_per_run():
-    app, clock = make_app(dt(7, 7), slots=None, limit=None)
-    queue(app, *[f"Dish {i}" for i in range(8)])
-    runs = [dt(7, 7, 0), dt(7, 7, 15), dt(7, 7, 30), dt(7, 7, 45), dt(7, 8, 0), dt(7, 8, 15)]
-    for i, when in enumerate(runs):
-        clock.now = when
-        app.run()
-        assert app.imagegen.calls == min(i + 1, 4)  # one image per run, stops at 4 (one per slot)
+    app.store.set_config("post_log", sch.format_post_log(
+        [(dt(7, 9, i), True) for i in range(HARD_DAILY_CAP)], dt(7, 10)))
+    r = new_draft(app)
+    app.router.handle(photo_msg(5, "1"))
+    assert not app.meta.ig_posts and "Safety cap" in app.tg.texts and r.image_url
 
 
 def test_stuck_posting_is_flagged_not_retried():
-    app, clock = make_app(dt(7, 10))
-    draft_and_approve(app, 1)
-    r = app.store.get(1)
+    app, _ = make_app(dt(7, 10))
+    r = drafted_with_photo(app)
     app.store.update(r, status="posting", updated_at="2026-12-07 09:00")
     app.run()
-    assert r.status == "failed" and "interrupted" in app.tg.texts
-    assert app.meta.ig_posts == []
+    assert r.status == "failed" and "interrupted" in app.tg.texts and app.meta.ig_posts == []
 
 
-def test_dry_run_posts_nothing():
-    app, clock = make_app(dt(7, 10), dry_run=True)
-    draft_and_approve(app, 1)
-    clock.now = dt(7, 13, 2)
-    app.run()
-    assert app.meta.ig_posts == [] and app.meta.fb_posts == []
-    assert "Would post #1" in app.tg.texts
-    assert app.store.get(1).status == "approved"  # still waiting for a real run
-
-
-def test_dry_run_still_writes_drafts_to_the_sheet_and_reads_commands():
-    app, clock = make_app(dt(7, 10), dry_run=True)
+def test_dry_run_posts_nothing_but_writes_the_sheet():
+    app, _ = make_app(dt(7, 10), dry_run=True)
     app.tg.updates = [msg(1, "/add Puttu")]
     app.run()
     r = app.store.get(1)
-    assert r.status == "drafted" and r.image_url and r.ig_caption
-    assert app.tg.sent[-1][1]  # buttons included, so you can approve it
+    assert r.status == "drafted" and r.ig_caption
+    app.tg.updates = [photo_msg(2, "1")]
+    app.run()
+    assert app.meta.ig_posts == [] and app.meta.fb_posts == []
+    assert "Would post #1" in app.tg.texts and r.image_url and r.status == "drafted"
 
 
 # ---- telegram plumbing ----------------------------------------------------------
 def test_ignores_strangers_but_advances_offset():
     app, _ = make_app(dt(7, 10))
-    app.tg.updates = [msg(10, "/pause", chat_id=999), msg(11, "/status")]
+    app.tg.updates = [msg(10, "/idea Avial", chat_id=999), msg(11, "/status")]
     app.handle_updates()
-    assert app.store.config("paused") == "false"
+    assert not app.store.recipes()
     assert app.store.config("telegram_update_offset") == "12"
     assert len(app.tg.sent) == 1  # only the owner's /status got a reply
     app.handle_updates()  # offset stops re-processing
@@ -261,9 +160,12 @@ def test_ignores_strangers_but_advances_offset():
 
 def test_command_error_is_reported_and_run_continues():
     app, _ = make_app(dt(7, 10))
-    app.imagegen.generate = lambda p: (_ for _ in ()).throw(RuntimeError("cloudflare down"))
-    queue(app, "Puttu")
-    app.tg.updates = [msg(1, "/next")]
+
+    def boom(recipe):
+        app.gemini.on_call()
+        raise RuntimeError("gemini down")
+    app.gemini.draft = boom
+    app.store.add("Puttu")
+    app.tg.updates = [msg(1, "/new")]
     app.handle_updates()
-    assert "cloudflare down" in app.tg.texts
-    assert "cloudflare down" in app.store.get(1).error
+    assert "gemini down" in app.tg.texts and "gemini down" in app.store.get(1).error

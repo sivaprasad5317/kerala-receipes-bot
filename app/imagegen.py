@@ -1,72 +1,18 @@
-"""Cloudflare Workers AI (FLUX.1 schnell) image generation + Pillow post-processing."""
+"""Turns the photo you send on Telegram into a 1080x1350 JPEG for Instagram/Facebook (Pillow)."""
 from __future__ import annotations
 
-import base64
 import io
 import logging
-from typing import Callable
 
-import requests
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from . import http
-from .config import IMAGE_SIZE, JPEG_QUALITY, STYLE_SUFFIX
+from .config import IMAGE_SIZE, JPEG_QUALITY
 
 log = logging.getLogger(__name__)
 
-MODEL = "@cf/black-forest-labs/flux-1-schnell"
-API_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/" + MODEL
-MAX_PROMPT = 2048  # model limit
 
-
-class ImageGenError(Exception):
+class ImageError(Exception):
     pass
-
-
-def build_prompt(prompt: str) -> str:
-    base = prompt.strip().rstrip(".")
-    full = f"{base}. {STYLE_SUFFIX}"
-    if len(full) > MAX_PROMPT:
-        base = base[: MAX_PROMPT - len(STYLE_SUFFIX) - 2].rstrip()
-        full = f"{base}. {STYLE_SUFFIX}"
-    return full
-
-
-class ImageGen:
-    def __init__(self, account_id: str, api_token: str, steps: int = 6,
-                 session: requests.Session | None = None, on_call: Callable[[], None] | None = None):
-        self.account_id = account_id
-        self.api_token = api_token
-        self.steps = max(1, min(8, steps))
-        self.session = session or requests.Session()
-        self.on_call = on_call or (lambda: None)
-
-    def generate(self, prompt: str) -> bytes:
-        """Return raw image bytes (as delivered by the model)."""
-        self.on_call()
-        resp = http.request(
-            self.session, "POST", API_URL.format(account=self.account_id),
-            headers={"Authorization": f"Bearer {self.api_token}"},
-            json={"prompt": build_prompt(prompt), "steps": self.steps},
-            retries=2, timeout=120,
-        )
-        ctype = resp.headers.get("Content-Type", "")
-        if resp.status_code == 200 and ctype.startswith("image/"):
-            return resp.content
-        try:
-            data = resp.json()
-        except ValueError:
-            raise ImageGenError(f"Workers AI HTTP {resp.status_code}: unexpected response")
-        if resp.status_code != 200 or not data.get("success", True):
-            errs = "; ".join(str(e.get("message", e)) for e in data.get("errors", [])) or resp.text[:200]
-            raise ImageGenError(f"Workers AI HTTP {resp.status_code}: {http.redact(errs)}")
-        b64 = (data.get("result") or {}).get("image")
-        if not b64:
-            raise ImageGenError("Workers AI returned no image")
-        try:
-            return base64.b64decode(b64)
-        except ValueError as exc:
-            raise ImageGenError(f"Could not decode image: {exc}")
 
 
 def smart_fit(img: Image.Image, size: tuple[int, int] = IMAGE_SIZE, max_crop: float = 0.12) -> Image.Image:
@@ -118,7 +64,7 @@ def to_post_jpeg(raw: bytes, watermark: str = "") -> bytes:
         img.load()
         img = ImageOps.exif_transpose(img)  # phone photos: honour the camera's rotation
     except Exception as exc:
-        raise ImageGenError(f"Not a readable image: {exc}")
+        raise ImageError(f"Not a readable image: {exc}")
     img = add_watermark(smart_fit(img), watermark)
     out = io.BytesIO()
     img.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True, progressive=True)
