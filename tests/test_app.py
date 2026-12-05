@@ -169,3 +169,17 @@ def test_command_error_is_reported_and_run_continues():
     app.tg.updates = [msg(1, "/new")]
     app.handle_updates()
     assert "gemini down" in app.tg.texts and "gemini down" in app.store.get(1).error
+
+
+def test_test_mode_from_telegram_publishes_nothing_until_switched_off():
+    app, _ = make_app(dt(7, 10))
+    app.router.handle(msg(1, "/test on"))
+    assert app.test_mode and "Test mode ON" in app.tg.texts
+    app.apply_test_mode()  # what the next run does at start
+    assert app.dry_run and app.tg.prefix == "[TEST] "
+    r = new_draft(app)
+    app.router.handle(photo_msg(5, "1"))
+    assert not app.meta.ig_posts and "Would post #1" in app.tg.texts and "/test off" in app.tg.texts
+    assert r.image_url and r.status == "drafted"
+    app.router.handle(msg(6, "/test off"))
+    assert not app.test_mode and "Test mode: off" in (app.router.cmd_status("") or "")

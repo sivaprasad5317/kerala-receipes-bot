@@ -83,6 +83,7 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/editfb 12 new caption…` | Replace the Facebook caption |
 | `/delete 12` | Drop a draft (same as `/skip 12`). Published posts are deleted in the IG/FB app |
 | `/status` | Posts in the last 24h, drafts waiting, free-tier usage |
+| `/test on` · `/test off` | Test mode: everything works (drafts, your photo, the Sheet) but nothing is published; you get "Would post…" instead |
 | `/help` | The list |
 
 **Draft buttons:** ✍️ New caption · ⏭ Skip.
@@ -198,6 +199,12 @@ python scripts/dry_run_mocked.py   # every API mocked: /add → draft → reply 
 pytest                             # all HTTP mocked
 node --test worker/worker.test.mjs   # Worker tests
 ```
+
+### 7b. Test from your phone (nothing is published)
+1. Send `/test on`. Every reply is now marked **[TEST]** (the image prompt stays clean, for copying).
+2. Send `/new`, copy the prompt into ChatGPT, reply to the draft with the image. Instead of posting, you get
+   "Would post #N…". The draft, the photo and the Sheet row are real.
+3. Send `/test off`. To publish a draft you tested, send `/post <number>`.
 
 ### 8. Go live
 Do step 9 first: without it the bot only runs when you press **Run workflow** on GitHub.

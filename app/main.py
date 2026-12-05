@@ -59,6 +59,16 @@ class App:
     def now(self) -> datetime:
         return self.now_fn().astimezone(IST)
 
+    @property
+    def test_mode(self) -> bool:
+        """/test on: every run behaves like a dry run (nothing is published), until /test off."""
+        return self.store.config("test_mode", "false").strip().lower() in ("true", "on", "1", "yes")
+
+    def apply_test_mode(self) -> None:
+        if not self.dry_run and self.test_mode:
+            self.dry_run = True
+            self.tg.prefix = "[TEST] "
+
     def require(self, group: str) -> None:
         missing = self.s.missing(group)
         if missing:
@@ -210,6 +220,8 @@ class App:
         if self.dry_run:
             log.info("[dry-run] would post %s with image %s", r.label, r.image_url)
             msg = f"Would post {r.label} to Facebook + Instagram now. Nothing was posted."
+            if self.test_mode:
+                msg += f"\nTo post it for real: /test off, then /post {r.id}"
             self.tg.send(msg)
             return msg
         self.require("posting")
@@ -383,6 +395,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
         return 1
+    try:
+        app.apply_test_mode()
+    except Exception as exc:  # the run itself reports Sheet problems
+        log.warning("Could not read test_mode: %s", redact(exc))
+    if app.dry_run:
+        log.info("Nothing will be published to Facebook/Instagram in this run")
 
     if args.command == "run":
         return app.run()

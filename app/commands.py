@@ -30,6 +30,7 @@ Copy the prompt into ChatGPT, then send me the image as a reply to any of the 3 
 /editig <id> <text> · /editfb <id> <text>: replace a caption
 /delete <id>: drop a draft (same as /skip)
 /status: posts today and free-tier usage
+/test on|off: test mode, everything works but nothing is published
 
 Nothing runs on a timer: I only work when you message me."""
 
@@ -210,6 +211,17 @@ class CommandRouter:
     def cmd_skip(self, rest: str) -> str:
         return self.cmd_delete(rest)
 
+    def cmd_test(self, rest: str) -> str:
+        v = rest.strip().lower()
+        if v not in ("on", "off"):
+            return (f"🧪 Test mode is {'ON' if self.app.test_mode else 'off'}. "
+                    "/test on: drafts, photos and the Sheet work as normal, but nothing is published. /test off: back to real posts.")
+        self.store.set_config("test_mode", "true" if v == "on" else "false")
+        if v == "on":
+            return ("🧪 Test mode ON. Try everything: /new, reply with an image… I'll say \"Would post\" instead of "
+                    "posting. Send /test off when you're done.")
+        return "✅ Test mode off. Images you send now are posted for real."
+
     def cmd_status(self, rest: str) -> str:
         app, now = self.app, self.app.now()
         posted = sch.rolling_count(app.posted_times(), now)
@@ -219,6 +231,7 @@ class CommandRouter:
             f"Drafts waiting for your photo: {len(app.waiting_for_photo())}",
             f"Saved ideas: {len(self.store.by_status('queued'))}",
             f"Free-tier usage today: {app.usage.summary()}",
+            f"Test mode: {'ON 🧪 (nothing is published)' if app.test_mode else 'off'}",
         ])
 
     # ---- your photos --------------------------------------------------------
