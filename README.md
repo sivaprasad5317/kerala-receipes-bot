@@ -51,7 +51,9 @@ all keys stay private (keys live in GitHub Secrets, which are never shown in log
 | Telegram Bot API | Free | – | – |
 | GitHub repo size | ~1 GB recommended | Photos are ~300–500 KB each (4/day ≈ 600 MB/year) | – |
 
-Each draft uses 1 Gemini call (2 when Gemini also picks the dish). You can lower the safe limit any time with
+Each draft is **1 Gemini call** of roughly 1,200–1,500 tokens, also when Gemini picks the dish. "Thinking" is
+switched off (captions don't need it), answers are capped at 2,048 tokens, and `/status` shows today's
+token count. Retries (rare) and ✍️ New caption cost one more call each. You can lower the safe limit any time with
 the `GEMINI_DAILY_LIMIT` secret, or the `gemini_calls_daily_limit` key in the Config tab. They can only go *lower* than the
 secret, never higher.
 
@@ -307,6 +309,7 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
 | `telegram_update_offset`, `draft_messages` | bot bookkeeping, don't edit |
 | `post_log` | times of recent posts (for the 25/day safety cap), don't edit |
 | `gemini_calls`, `gemini_day` | today's free-tier usage counter |
+| `gemini_tokens`, `gemini_tokens_day` | Gemini tokens used today (shown in `/status`) |
 | `alerts_sent` | stops the same alert repeating, don't edit |
 
 Keys from the old scheduled version (`post_slots`, `max_posts_per_day`, `paused`, `auto_approve`,

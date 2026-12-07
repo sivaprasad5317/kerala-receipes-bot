@@ -8,7 +8,7 @@ from PIL import Image
 
 from app.config import IST, Settings
 from app.main import App
-from app.models import DishSuggestion, DraftContent
+from app.models import DraftContent, NewDishDraft
 from app.sheets import SheetStore
 from app.telegram_bot import Telegram
 
@@ -100,10 +100,12 @@ class FakeGemini:
         return DraftContent(instagram_caption=IG_CAPTION, facebook_caption=FB_CAPTION,
                             image_prompt=f"{recipe.recipe_name} on a banana leaf, overhead shot")
 
-    def suggest_dish(self, existing):
+    def draft_new(self, existing):
         self.on_call()
         self.suggestions += 1
-        return DishSuggestion(recipe_name=f"Gemini Dish {self.suggestions}", malayalam_name="ടെസ്റ്റ്")
+        name = f"Gemini Dish {self.suggestions}"
+        return NewDishDraft(recipe_name=name, malayalam_name="ടെസ്റ്റ്", instagram_caption=IG_CAPTION,
+                            facebook_caption=FB_CAPTION, image_prompt=f"{name} on a banana leaf, overhead shot")
 
 
 class FakeStorage:

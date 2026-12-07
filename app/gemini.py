@@ -10,12 +10,13 @@ import requests
 from pydantic import BaseModel, ValidationError
 
 from . import http
-from .models import DishSuggestion, DraftContent, Recipe
+from .models import DraftContent, NewDishDraft, Recipe
 
 log = logging.getLogger(__name__)
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 MAX_ATTEMPTS = 3
+RECENT_DISHES = 80  # dish names sent so Gemini doesn't repeat; older repeats are still caught locally
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -31,49 +32,53 @@ usual Kerala form (puttu, appam, avial, payasam), and the Malayalam name in brac
 Voice: warm and homely, like a friend sharing a family recipe. Natural, not salesy, no slang,
 no exaggeration, at most 2-3 emojis."""
 
-DRAFT_TASK = """Write a post for this dish.
+DISH_HEAD = """Write a post for this dish.
 Dish: {name}
 Malayalam name: {ml}
 Notes from the page owner: {notes}
+"""
 
+NEW_DISH_HEAD = """Pick ONE classic or much-loved Kerala dish for our next post, then write the post for it.
+It must NOT be any of these (already on the page): {existing}
+Prefer variety: rotate between breakfast, curries, seafood, snacks, payasam and festival dishes.
+"""
+
+DRAFT_KEYS = """  "instagram_caption": string,
+  "facebook_caption": string,
+  "image_prompt": string"""
+
+NEW_DISH_KEYS = """  "recipe_name": string (the dish name as commonly written in English),
+  "malayalam_name": string (in Malayalam script),
+  "notes": string (one short line: region or occasion),
+""" + DRAFT_KEYS
+
+RULES = """
 Return ONLY a JSON object with exactly these keys:
 {{
-  "instagram_caption": string,
-  "facebook_caption": string,
-  "image_prompt": string
+{keys}
 }}
 
-instagram_caption rules (Instagram's current limits):
-- Line 1 is the hook: under 110 characters, because Instagram cuts the caption at about 125 characters
-  with "... more".
-- Then 2 to 4 short lines about taste, texture, memory or when it's eaten.
-- Then one call to action (save it, share it with someone, comment, follow{handle}).
-- Then a blank line and EXACTLY 5 hashtags, no more (Instagram allows a maximum of 5). Make them specific:
-  the dish, Kerala food, and the occasion or cuisine.
-- No links (they are not clickable on Instagram).
-- 300 to 900 characters in total.
+instagram_caption rules:
+- Line 1 is the hook, under 110 characters (Instagram cuts at ~125 with "... more").
+- Then 2-4 short lines about taste, texture, memory or when it's eaten.
+- Then one call to action (save, share, comment or follow{handle}).
+- Then a blank line and EXACTLY 5 specific hashtags (dish, Kerala food, occasion or cuisine).
+- No links. 300-900 characters in total.
 
 facebook_caption rules:
-- Story-like: a short warm memory or context (2-3 sentences),
-- a short ingredient list (bullet lines with quantities),
-- 4 to 6 numbered steps,
-- a friendly closing question, then at most 3 hashtags.
+- A short warm memory or context (2-3 sentences), a short ingredient list (bullet lines with quantities),
+  4-6 numbered steps, a friendly closing question, then at most 3 hashtags.
 
-image_prompt rules (the image must look like a real photo, not AI art):
-- Describe exactly how THIS dish looks in real life: its true colour, texture and consistency,
-  how it is portioned and plated in a Kerala home, and what is usually served with it.
-- Serve it the traditional way only where it fits: banana leaf, steel plate, uruli, clay pot (manchatti),
-  steel tumbler, coconut shell ladle.
-- Mention one simple, believable setting (wooden table, granite kitchen counter, near a window).
-- 45-degree or overhead angle, natural daylight.
-- No people, no hands, no text, no letters, no logos. No props that don't belong in a Kerala home.
+image_prompt rules (it must look like a real photo, not AI art):
+- Describe exactly how THIS dish looks in real life: true colour, texture, consistency, how it's portioned
+  and plated in a Kerala home, and what it's usually served with.
+- Traditional serving only where it fits: banana leaf, steel plate, uruli, manchatti, steel tumbler.
+- One simple, believable setting (wooden table, granite counter, near a window). 45-degree or overhead angle,
+  natural daylight. No people, hands, text or logos.
 - One paragraph, under 500 characters.
 """
 
-SUGGEST_TASK = """Suggest ONE classic or much-loved Kerala dish for our next post.
-It must NOT be any of these (already on the page): {existing}
-Prefer variety: rotate between breakfast, curries, seafood, snacks, payasam and festival dishes.
-Return ONLY a JSON object: {{"recipe_name": string (the dish name as commonly written in English), "malayalam_name": string (in Malayalam script), "notes": string (one short line: region or occasion)}}"""
+MAX_OUTPUT_TOKENS = 2048  # a full draft is ~700-900 tokens; this only stops runaway answers
 
 
 def _norm(name: str) -> str:
@@ -95,21 +100,29 @@ class Gemini:
         self.on_call = on_call or (lambda: None)
         self.page_name = page_name
         self.handle = handle
+        self.on_tokens: Callable[[int], None] = lambda n: None
+        self.thinking_off = True
 
     def _voice(self) -> str:
         return VOICE.format(page=f' called "{self.page_name}"' if self.page_name else "")
 
+    def _config(self, temperature: float) -> dict:
+        cfg = {"responseMimeType": "application/json", "temperature": temperature}
+        if self.thinking_off:
+            # Captions don't need "thinking": switching it off saves the most tokens (and time).
+            cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            cfg["maxOutputTokens"] = MAX_OUTPUT_TOKENS
+        return cfg
+
     def generate_text(self, prompt: str, temperature: float = 0.9) -> str:
         self.on_call()  # counts the call against the daily safe limit (raises if reached)
-        resp = http.request(
-            self.session, "POST", API_URL.format(model=self.model),
-            headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-            json={
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": temperature},
-            },
-            retries=2,
-        )
+        resp = self._post(prompt, temperature)
+        if resp.status_code == 400 and self.thinking_off and "think" in resp.text.lower():
+            # This model can't switch thinking off: ask again without that setting (and remember).
+            log.info("Model %s doesn't accept thinkingBudget 0; using its default", self.model)
+            self.thinking_off = False
+            self.on_call()
+            resp = self._post(prompt, temperature)
         if resp.status_code != 200:
             try:
                 msg = resp.json().get("error", {}).get("message", "")
@@ -117,13 +130,27 @@ class Gemini:
                 msg = resp.text[:200]
             raise GeminiError(f"Gemini HTTP {resp.status_code}: {http.redact(msg)}")
         data = resp.json()
+        meta = data.get("usageMetadata") or {}
+        total = int(meta.get("totalTokenCount") or 0)
+        log.info("Gemini tokens: prompt %s, answer %s, thinking %s, total %s", meta.get("promptTokenCount", 0),
+                 meta.get("candidatesTokenCount", 0), meta.get("thoughtsTokenCount", 0), total)
+        self.on_tokens(total)
         try:
             parts = data["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts)
+            return "".join(p.get("text", "") for p in parts if not p.get("thought"))
         except (KeyError, IndexError):
             reason = data.get("promptFeedback", {}).get("blockReason") or \
                 (data.get("candidates") or [{}])[0].get("finishReason", "no text")
             raise GeminiError(f"Gemini returned no text ({reason})")
+
+    def _post(self, prompt: str, temperature: float):
+        return http.request(
+            self.session, "POST", API_URL.format(model=self.model),
+            headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+            json={"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                  "generationConfig": self._config(temperature)},
+            retries=2,
+        )
 
     def structured(self, prompt: str, model_cls: type[T], check: Callable[[T], str | None] | None = None) -> T:
         """Ask for JSON and validate it, retrying up to 3 times with the error fed back."""
@@ -146,20 +173,25 @@ class Gemini:
                         "Fix that and return ONLY the corrected JSON object.")
         raise GeminiError(f"Gemini gave invalid output {MAX_ATTEMPTS} times: {last_error}")
 
+    def _rules(self, keys: str) -> str:
+        return RULES.format(keys=keys, handle=f" {self.handle}" if self.handle else "")
+
     def draft(self, recipe: Recipe) -> DraftContent:
-        prompt = self._voice() + "\n\n" + DRAFT_TASK.format(
+        prompt = self._voice() + "\n\n" + DISH_HEAD.format(
             name=recipe.recipe_name,
             ml=recipe.malayalam_name or "(add the Malayalam name if you know it)",
             notes=recipe.notes or "none",
-            handle=f" {self.handle}" if self.handle else "",
-        )
+        ) + self._rules(DRAFT_KEYS)
         return self.structured(prompt, DraftContent)
 
-    def suggest_dish(self, existing: list[str]) -> DishSuggestion:
+    def draft_new(self, existing: list[str]) -> NewDishDraft:
+        """Pick a new dish AND write its post in one call (half the calls and tokens of two)."""
         taken = {_norm(n) for n in existing}
 
-        def check(s: DishSuggestion) -> str | None:
-            return f'"{s.recipe_name}" is already on the page' if _norm(s.recipe_name) in taken else None
+        def check(s: NewDishDraft) -> str | None:
+            return f'"{s.recipe_name}" is already on the page, pick another dish' \
+                if _norm(s.recipe_name) in taken else None
 
-        prompt = self._voice() + "\n\n" + SUGGEST_TASK.format(existing=", ".join(existing[-150:]) or "none yet")
-        return self.structured(prompt, DishSuggestion, check=check)
+        names = ", ".join(existing[-RECENT_DISHES:]) or "none yet"
+        prompt = self._voice() + "\n\n" + NEW_DISH_HEAD.format(existing=names) + self._rules(NEW_DISH_KEYS)
+        return self.structured(prompt, NewDishDraft, check=check)

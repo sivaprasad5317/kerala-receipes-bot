@@ -108,6 +108,13 @@ class DishSuggestion(BaseModel):
     notes: str = Field(default="", max_length=300)
 
 
+class NewDishDraft(DraftContent):
+    """A new dish picked by Gemini plus its post, from one call."""
+    recipe_name: str = Field(min_length=2, max_length=80)
+    malayalam_name: str = Field(default="", max_length=80)
+    notes: str = Field(default="", max_length=300)
+
+
 def validate_ig_caption(text: str) -> str | None:
     """Return an error message for a hand-written IG caption, or None if fine."""
     if len(text) > IG_MAX_CHARS:

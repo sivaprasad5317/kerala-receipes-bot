@@ -53,6 +53,7 @@ class App:
         self.usage = Usage(store, {"gemini": settings.gemini_daily_limit}, self.alert, self.now_fn)
         if gemini is not None:
             gemini.on_call = lambda: self.usage.consume("gemini")
+            gemini.on_tokens = self.count_tokens
         self.router = CommandRouter(self)
         self.errors: list[str] = []
 
@@ -97,6 +98,23 @@ class App:
         except Exception as exc:  # never let an alert crash the run
             log.error("Could not send Telegram alert: %s", redact(exc))
 
+    def count_tokens(self, n: int) -> None:
+        """Today's Gemini tokens (Pacific day, like Gemini's own quota), shown in /status."""
+        day = self.usage._day("gemini")
+        try:
+            used = int(self.store.config("gemini_tokens", "0") or 0) if self.store.config("gemini_tokens_day") == day else 0
+        except ValueError:
+            used = 0
+        self.store.set_configs({"gemini_tokens": used + n, "gemini_tokens_day": day})
+
+    def tokens_today(self) -> int:
+        if self.store.config("gemini_tokens_day") != self.usage._day("gemini"):
+            return 0
+        try:
+            return int(self.store.config("gemini_tokens", "0") or 0)
+        except ValueError:
+            return 0
+
     # ---- posting log (for the safety cap) -----------------------------------
     def posted_times(self) -> list[datetime]:
         return [t for t, _ in sch.parse_post_log_entries(self.store.config("post_log", ""))]
@@ -115,17 +133,18 @@ class App:
         self.require("drafts")
         queued = self.store.by_status("queued")
         recipe = recipe or (queued[0] if queued else None)
-        if not self.usage.has("gemini", 1 if recipe else 2):
+        if not self.usage.has("gemini"):
             self.usage.consume("gemini")  # sends the (throttled) alert and raises QuotaReached
-        if recipe is None:
-            idea = self.gemini.suggest_dish(self.store.existing_names())
-            recipe = self.store.add(idea.recipe_name, idea.malayalam_name, idea.notes)
-            log.info("Queue was empty; Gemini suggested %s", recipe.label)
-        try:
-            content = self.gemini.draft(recipe)
-        except Exception as exc:
-            self.store.update(recipe, error=f"draft: {redact(exc)}"[:400])
-            raise
+        if recipe is None:  # Gemini picks the dish and writes the post in one call
+            content = self.gemini.draft_new(self.store.existing_names())
+            recipe = self.store.add(content.recipe_name, content.malayalam_name, content.notes)
+            log.info("Queue was empty; Gemini picked %s", recipe.label)
+        else:
+            try:
+                content = self.gemini.draft(recipe)
+            except Exception as exc:
+                self.store.update(recipe, error=f"draft: {redact(exc)}"[:400])
+                raise
         self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
                           image_prompt=content.image_prompt, image_url="", status="drafted", error="",
                           post_date="")

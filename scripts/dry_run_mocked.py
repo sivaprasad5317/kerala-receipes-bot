@@ -64,30 +64,33 @@ class World:
     def install(self, rsps: responses.RequestsMock) -> None:
         def gemini(req):
             prompt = json.loads(req.body)["contents"][0]["parts"][0]["text"]
-            if "Suggest ONE" in prompt:
+            if "Pick ONE" in prompt:
                 ideas = [("Kappa and Meen Curry", "കപ്പയും മീൻ കറിയും"), ("Avial", "അവിയൽ"),
                          ("Pazham Pori", "പഴം പൊരി"), ("Palada Payasam", "പാലട പായസം"),
                          ("Appam and Stew", "അപ്പവും സ്റ്റൂവും"), ("Erissery", "എരിശ്ശേരി"),
                          ("Unniyappam", "ഉണ്ണിയപ്പം"), ("Karimeen Pollichathu", "കരിമീൻ പൊള്ളിച്ചത്")]
                 taken = prompt.split("must NOT be any of these (already on the page):")[1].split("\n")[0]
                 name, ml = next(i for i in ideas if i[0] not in taken)
-                data = {"recipe_name": name, "malayalam_name": ml, "notes": "a Kerala favourite"}
+                extra = {"recipe_name": name, "malayalam_name": ml, "notes": "a Kerala favourite"}
+                dish = name
             else:
+                extra = {}
                 dish = re.search(r"Dish: (.+)", prompt).group(1)
-                data = {
-                    "instagram_caption": f"One plate of {dish} and you're back in your amma's kitchen. 🤍\n"
-                                         "Soft, steaming and full of fresh coconut.\n"
-                                         "The breakfast every Malayali abroad misses most.\n"
-                                         "Save this and share it with someone who's far from home.\n\n" + TAGS,
-                    "facebook_caption": f"Some mornings just smell like home. {dish} on a banana leaf, "
-                                        "the whole family around the table...\n\nIngredients:\n- 2 cups rice flour"
-                                        "\n- 1 cup grated coconut\n- Salt\n\n1. Wet the flour\n2. Layer with "
-                                        "coconut\n3. Steam 8 minutes\n4. Serve hot\n\nWhat's your favourite "
-                                        "combo? #keralafood #malayali",
-                    "image_prompt": f"{dish} served on a fresh banana leaf with a steel tumbler of chaya, "
-                                    "overhead shot, morning window light",
-                }
-            return 200, {}, json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(data)}]}}]})
+            data = {**extra,
+                "instagram_caption": f"One plate of {dish} and you're back in your amma's kitchen. 🤍\n"
+                                     "Soft, steaming and full of fresh coconut.\n"
+                                     "The breakfast every Malayali abroad misses most.\n"
+                                     "Save this and share it with someone who's far from home.\n\n" + TAGS,
+                "facebook_caption": f"Some mornings just smell like home. {dish} on a banana leaf, "
+                                    "the whole family around the table...\n\nIngredients:\n- 2 cups rice flour"
+                                    "\n- 1 cup grated coconut\n- Salt\n\n1. Wet the flour\n2. Layer with "
+                                    "coconut\n3. Steam 8 minutes\n4. Serve hot\n\nWhat's your favourite "
+                                    "combo? #keralafood #malayali",
+                "image_prompt": f"{dish} served on a fresh banana leaf with a steel tumbler of chaya, "
+                                "overhead shot, morning window light",
+            }
+            return 200, {}, json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(data)}]}}],
+                                        "usageMetadata": {"totalTokenCount": 1300}})
 
         def telegram(req):
             method = req.url.rsplit("/", 1)[-1]

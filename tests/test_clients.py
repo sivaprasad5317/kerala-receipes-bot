@@ -74,11 +74,42 @@ def test_gemini_trims_extra_hashtags():
 
 
 @responses.activate
-def test_gemini_suggest_rejects_duplicates():
-    responses.post(GEMINI_URL, json=gemini_reply({"recipe_name": "Puttu", "malayalam_name": "പുട്ട്"}))
-    responses.post(GEMINI_URL, json=gemini_reply({"recipe_name": "Avial", "malayalam_name": "അവിയൽ"}))
-    s = Gemini("k", "test-model").suggest_dish(["puttu"])
-    assert s.recipe_name == "Avial"
+def test_gemini_new_dish_and_post_in_one_call_rejects_duplicates():
+    responses.post(GEMINI_URL, json=gemini_reply({**GOOD_DRAFT, "recipe_name": "Puttu"}))
+    responses.post(GEMINI_URL, json=gemini_reply({**GOOD_DRAFT, "recipe_name": "Avial", "malayalam_name": "അവിയൽ"}))
+    s = Gemini("k", "test-model").draft_new(["puttu"])
+    assert s.recipe_name == "Avial" and s.instagram_caption and s.image_prompt
+    assert "already on the page): puttu" in json.loads(responses.calls[0].request.body)["contents"][0]["parts"][0]["text"]
+
+
+def gemini_with_usage(data, thoughts=0):
+    reply = gemini_reply(data)
+    reply["usageMetadata"] = {"promptTokenCount": 600, "candidatesTokenCount": 700,
+                              "thoughtsTokenCount": thoughts, "totalTokenCount": 1300 + thoughts}
+    return reply
+
+
+@responses.activate
+def test_gemini_turns_thinking_off_caps_output_and_reports_tokens():
+    responses.post(GEMINI_URL, json=gemini_with_usage(GOOD_DRAFT))
+    seen = []
+    g = Gemini("k", "test-model")
+    g.on_tokens = seen.append
+    g.draft(Recipe(id=1, recipe_name="Puttu"))
+    cfg = json.loads(responses.calls[0].request.body)["generationConfig"]
+    assert cfg["thinkingConfig"] == {"thinkingBudget": 0} and cfg["maxOutputTokens"] == 2048
+    assert seen == [1300]
+
+
+@responses.activate
+def test_gemini_model_that_cannot_turn_thinking_off_falls_back_once():
+    responses.post(GEMINI_URL, json={"error": {"message": "Thinking budget 0 is not supported"}}, status=400)
+    responses.post(GEMINI_URL, json=gemini_with_usage(GOOD_DRAFT, thoughts=300))
+    calls = []
+    g = Gemini("k", "test-model", on_call=lambda: calls.append(1))
+    g.draft(Recipe(id=1, recipe_name="Puttu"))
+    assert "thinkingConfig" not in json.loads(responses.calls[1].request.body)["generationConfig"]
+    assert g.thinking_off is False and len(calls) == 2
 
 
 @responses.activate

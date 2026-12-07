@@ -230,7 +230,7 @@ class CommandRouter:
             f"Posts in the last 24h: {posted} (safety cap {HARD_DAILY_CAP})",
             f"Drafts waiting for your photo: {len(app.waiting_for_photo())}",
             f"Saved ideas: {len(self.store.by_status('queued'))}",
-            f"Free-tier usage today: {app.usage.summary()}",
+            f"Free-tier usage today: {app.usage.summary()} · {app.tokens_today():,} tokens",
             f"Test mode: {'ON 🧪 (nothing is published)' if app.test_mode else 'off'}",
         ])
 
