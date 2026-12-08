@@ -103,13 +103,28 @@ def test_gemini_turns_thinking_off_caps_output_and_reports_tokens():
 
 @responses.activate
 def test_gemini_model_that_cannot_turn_thinking_off_falls_back_once():
-    responses.post(GEMINI_URL, json={"error": {"message": "Thinking budget 0 is not supported"}}, status=400)
+    responses.post(GEMINI_URL, json={"error": {"message": "Request contains an invalid argument.",
+                                                "status": "INVALID_ARGUMENT"}}, status=400)
     responses.post(GEMINI_URL, json=gemini_with_usage(GOOD_DRAFT, thoughts=300))
-    calls = []
+    calls, remembered = [], []
     g = Gemini("k", "test-model", on_call=lambda: calls.append(1))
+    g.on_thinking_unsupported = lambda: remembered.append(1)
     g.draft(Recipe(id=1, recipe_name="Puttu"))
-    assert "thinkingConfig" not in json.loads(responses.calls[1].request.body)["generationConfig"]
-    assert g.thinking_off is False and len(calls) == 2
+    cfg = json.loads(responses.calls[1].request.body)["generationConfig"]
+    assert "thinkingConfig" not in cfg and "maxOutputTokens" not in cfg
+    assert g.thinking_off is False and len(calls) == 2 and remembered == [1]
+
+
+@responses.activate
+def test_gemini_400_for_another_reason_is_reported_not_remembered():
+    for _ in range(2):
+        responses.post(GEMINI_URL, json={"error": {"message": "API key not valid"}}, status=400)
+    remembered = []
+    g = Gemini("k", "test-model")
+    g.on_thinking_unsupported = lambda: remembered.append(1)
+    with pytest.raises(GeminiError, match="API key not valid"):
+        g.generate_text("hi")
+    assert g.thinking_off is True and remembered == []
 
 
 @responses.activate

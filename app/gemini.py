@@ -101,6 +101,7 @@ class Gemini:
         self.page_name = page_name
         self.handle = handle
         self.on_tokens: Callable[[int], None] = lambda n: None
+        self.on_thinking_unsupported: Callable[[], None] = lambda: None
         self.thinking_off = True
 
     def _voice(self) -> str:
@@ -117,12 +118,18 @@ class Gemini:
     def generate_text(self, prompt: str, temperature: float = 0.9) -> str:
         self.on_call()  # counts the call against the daily safe limit (raises if reached)
         resp = self._post(prompt, temperature)
-        if resp.status_code == 400 and self.thinking_off and "think" in resp.text.lower():
-            # This model can't switch thinking off: ask again without that setting (and remember).
-            log.info("Model %s doesn't accept thinkingBudget 0; using its default", self.model)
+        if resp.status_code == 400 and self.thinking_off:
+            # Some models reject the "thinking off" / output-cap settings with a plain
+            # "invalid argument". Ask again with the model's defaults, and remember if that works.
+            log.info("Gemini 400 with thinking off (%s); retrying with the model's defaults",
+                     http.redact(resp.text[:200]))
             self.thinking_off = False
             self.on_call()
             resp = self._post(prompt, temperature)
+            if resp.status_code == 200:
+                self.on_thinking_unsupported()
+            else:
+                self.thinking_off = True  # the settings weren't the problem
         if resp.status_code != 200:
             try:
                 msg = resp.json().get("error", {}).get("message", "")

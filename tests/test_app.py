@@ -183,3 +183,11 @@ def test_test_mode_from_telegram_publishes_nothing_until_switched_off():
     assert r.image_url and r.status == "drafted"
     app.router.handle(msg(6, "/test off"))
     assert not app.test_mode and "Test mode: off" in (app.router.cmd_status("") or "")
+
+
+def test_model_without_thinking_off_is_remembered_in_the_sheet():
+    app, _ = make_app(dt(7, 10))
+    assert app.gemini.thinking_off is True
+    app.gemini.on_thinking_unsupported()
+    app2 = type(app)(app.s, app.store, app.tg, type(app.gemini)(), now_fn=app.now_fn)
+    assert app2.gemini.thinking_off is False

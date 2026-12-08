@@ -54,6 +54,11 @@ class App:
         if gemini is not None:
             gemini.on_call = lambda: self.usage.consume("gemini")
             gemini.on_tokens = self.count_tokens
+            # Remembered per model, so a model that rejects "thinking off" costs one wasted request, once.
+            unsupported = self.store.config("gemini_thinking_unsupported", "")
+            gemini.thinking_off = unsupported != settings.gemini_model
+            gemini.on_thinking_unsupported = lambda: self.store.set_config(
+                "gemini_thinking_unsupported", settings.gemini_model)
         self.router = CommandRouter(self)
         self.errors: list[str] = []
 
