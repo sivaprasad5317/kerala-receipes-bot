@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Protocol
 
 from .config import IST
+from .guardrails import DEFAULTS as GUARDRAIL_DEFAULTS
 from .models import RECIPE_HEADERS, STATUSES, Recipe
 
 log = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ DEFAULT_CONFIG = {
     "post_log": "",
     "gemini_calls": "0",
     "gemini_day": "",
+    **GUARDRAIL_DEFAULTS,  # posting limits from the content plan; edit them in the Config tab
 }
 
 # Config keys a --dry-run may still write: these track real free-tier usage.

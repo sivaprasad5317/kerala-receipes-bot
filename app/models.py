@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-STATUSES = ("queued", "drafted", "approved", "posting", "posted", "skipped", "failed")
+STATUSES = ("queued", "drafted", "approved", "scheduled", "posting", "posted", "skipped", "failed")
 
 RECIPE_HEADERS = [
     "id", "recipe_name", "malayalam_name", "notes", "post_date", "status",
@@ -14,6 +14,8 @@ RECIPE_HEADERS = [
     "error", "updated_at",
     # extra column (additive): kept so "New image" can reuse the prompt
     "image_prompt",
+    # additive (posting guardrails): when a held post goes out, and whether the image was AI-made
+    "scheduled_at", "media_source",
 ]
 
 # \w misses Malayalam vowel signs (combining marks), so include the block explicitly.
@@ -43,6 +45,8 @@ class Recipe:
     error: str = ""
     updated_at: str = ""
     image_prompt: str = ""
+    scheduled_at: str = ""
+    media_source: str = ""  # "ai" | "own" | "" (not tagged yet)
     row: int = field(default=0, repr=False)  # 1-based sheet row
 
     @property

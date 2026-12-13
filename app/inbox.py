@@ -68,3 +68,18 @@ class KVInbox:
                             headers=self._headers())
         if resp.status_code not in (200, 404):
             raise InboxError(f"Could not clear inbox entry {key}: HTTP {resp.status_code}")
+
+    # ---- next scheduled post, read by the Worker's cron (key "meta:next_due") ----
+    NEXT_DUE = "meta:next_due"
+
+    def set_next_due(self, iso_utc: str | None) -> None:
+        """The Worker starts a run once this time has passed. None clears it."""
+        url = f"{self.base}/values/{quote(self.NEXT_DUE, safe='')}"
+        if iso_utc:
+            resp = http.request(self.session, "PUT", url, headers=self._headers(), data=iso_utc.encode())
+            ok = resp.status_code == 200
+        else:
+            resp = http.request(self.session, "DELETE", url, headers=self._headers())
+            ok = resp.status_code in (200, 404)
+        if not ok:
+            raise InboxError(f"Could not save the next post time for the Worker: HTTP {resp.status_code}")

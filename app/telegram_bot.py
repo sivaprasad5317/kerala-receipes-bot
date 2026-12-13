@@ -26,6 +26,12 @@ def draft_buttons(recipe_id: int, post: bool = False) -> list[list[dict]]:
     return [row]
 
 
+def source_buttons(recipe_id: int) -> list[list[dict]]:
+    """Asked after a post, so results can later be compared: AI images vs your own photos."""
+    return [[{"text": "🤖 AI image", "callback_data": f"src_ai:{recipe_id}"},
+             {"text": "📷 My own photo", "callback_data": f"src_own:{recipe_id}"}]]
+
+
 def split_text(text: str, limit: int = TEXT_LIMIT) -> list[str]:
     chunks = []
     while len(text) > limit:

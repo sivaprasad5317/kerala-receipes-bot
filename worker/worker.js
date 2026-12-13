@@ -6,6 +6,8 @@
  *   2. stores it in Workers KV (the bot's inbox),
  *   3. answers button taps right away ("⏳ Got it…") so the button stops spinning,
  *   4. starts the GitHub Actions run immediately (workflow_dispatch).
+ * Scheduled posts: with a Cron Trigger (Worker → Settings → Triggers → Cron Triggers → every 15 minutes),
+ * every 15 minutes it reads the bot's next post time (KV key meta:next_due) and starts a run once it has passed.
  * If anything goes wrong it tells you in Telegram, with the fix.
  *
  * Settings (Worker → Settings → Variables and Secrets):
@@ -63,7 +65,7 @@ function githubHint(status) {
   );
 }
 
-async function startGitHubRun(env) {
+async function startGitHubRun(env, source = "telegram") {
   if (!env.GITHUB_REPO || !env.GITHUB_TOKEN) {
     return { ok: false, status: 0, hint: "GITHUB_REPO or GITHUB_TOKEN is missing in the Worker's settings." };
   }
@@ -71,7 +73,7 @@ async function startGitHubRun(env) {
   const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/run.yml/dispatches`, {
     method: "POST",
     headers: githubHeaders(env),
-    body: JSON.stringify({ ref: env.GITHUB_BRANCH || "main", inputs: { command: "run", source: "telegram" } }),
+    body: JSON.stringify({ ref: env.GITHUB_BRANCH || "main", inputs: { command: "run", source } }),
   });
   if (res.status === 204) return { ok: true, status: 204 };
   return { ok: false, status: res.status, hint: githubHint(res.status) };
@@ -159,8 +161,35 @@ async function adminPage(url, env, action) {
   return textResponse(`${head}\n\n${check.text}`);
 }
 
+// ---- scheduled posts ----------------------------------------------------------------
+const RETRY_MS = 30 * 60 * 1000; // if a run didn't clear the due time, start another after 30 minutes
+
+async function checkDue(env, now = Date.now()) {
+  if (!env.INBOX || typeof env.INBOX.get !== "function") return "no-inbox";
+  const due = await env.INBOX.get("meta:next_due");
+  if (!due) return "nothing";
+  const dueMs = Date.parse(due);
+  if (Number.isNaN(dueMs) || dueMs > now) return "later";
+  const last = await env.INBOX.get("meta:dispatched");
+  const [lastDue, lastAt] = String(last || "").split("|");
+  if (lastDue === due && now - Number(lastAt) < RETRY_MS) return "already-started";
+  await env.INBOX.put("meta:dispatched", `${due}|${now}`, { expirationTtl: 2 * 24 * 3600 });
+  const run = await startGitHubRun(env, "cron");
+  if (!run.ok) {
+    await notify(env, `⚠️ Scheduled post: couldn't start the bot on GitHub (HTTP ${run.status}). ${run.hint}`);
+    return "failed";
+  }
+  return "started";
+}
+
 // ---- main ------------------------------------------------------------------------
+export { checkDue };
+
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(checkDue(env));
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/setup") return adminPage(url, env, "setup");

@@ -22,7 +22,7 @@ def test_full_flow_with_mocked_apis():
     prompt = out[2]
     assert prompt.startswith("Create a realistic photo of Puttu and kadala") and "ChatGPT" not in prompt
     text = "\n".join(out)
-    assert "Posts in the last 24h: 0" in text and "🎉 Posted #1 Puttu and kadala" in text
+    assert "last 24h: 0" in text and "🎉 Posted #1 Puttu and kadala" in text
     assert "Spam" not in text  # stranger ignored
     assert "[DRY RUN] Would post #2 Kappa and Meen Curry" in text
     assert any(t.startswith("Create a realistic photo of Kappa") for t in out)  # prompt has no [DRY RUN]

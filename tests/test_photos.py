@@ -19,10 +19,11 @@ def test_photo_with_number_posts_that_draft():
 
 
 def test_reply_to_any_of_the_three_messages_works():
-    app, _ = make_app(dt(7, 10))
+    app, clock = make_app(dt(7, 10))
     a, b = drafts(app, "Puttu", "Avial")  # messages 1-3 are Puttu, 4-6 Avial
     app.router.handle(photo_msg(7, reply_to=1))
     assert a.status == "posted" and b.status == "drafted"
+    clock.now = dt(8, 11)  # one post a day by default
     app.router.handle(photo_msg(8, reply_to=6))
     assert b.status == "posted"
 
