@@ -159,6 +159,10 @@ class SheetStore:
         missing = [h for h in RECIPE_HEADERS if h not in self.headers]
         if missing:  # additive: append new columns, never reorder the user's
             start = len(self.headers) + 1
+            col_count = getattr(self.recipes_ws, "col_count", None)
+            needed = len(self.headers) + len(missing)
+            if col_count and needed > col_count and not self.readonly:
+                self.recipes_ws.add_cols(needed - col_count)  # Sheets rejects writes outside the grid
             self._write(self.recipes_ws, [{"range": a1(1, start), "values": [missing]}])
             self.headers += missing
         self._recipes = []
