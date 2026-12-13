@@ -92,3 +92,21 @@ def test_delete_published_post_explains():
     app.store.update(r, status="posted", ig_post_url="x", fb_post_url="y")
     app.router.handle(msg(2, "/delete 1"))
     assert "already published" in app.tg.texts and r.status == "posted"
+
+
+@responses.activate
+def test_next_due_is_written_for_the_worker_and_cleared():
+    responses.put(BASE + "/values/meta%3Anext_due", json={"success": True})
+    responses.delete(BASE + "/values/meta%3Anext_due", json={"success": True})
+    box = KVInbox("acc", "ns1", "kv-token")
+    box.set_next_due("2026-12-14T05:30:00Z")
+    assert responses.calls[0].request.body == b"2026-12-14T05:30:00Z"
+    box.set_next_due(None)
+    assert responses.calls[1].request.method == "DELETE"
+
+
+@responses.activate
+def test_next_due_failure_is_reported():
+    responses.put(BASE + "/values/meta%3Anext_due", status=403, json={"success": False})
+    with pytest.raises(InboxError):
+        KVInbox("acc", "ns1", "kv-token").set_next_due("2026-12-14T05:30:00Z")

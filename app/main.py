@@ -18,13 +18,14 @@ import sys
 from datetime import datetime, timedelta
 from typing import Callable
 
+from . import guardrails as gr
 from . import scheduler as sch
 from .commands import CommandRouter
-from .config import HARD_DAILY_CAP, IST, STYLE_SUFFIX, Settings
+from .config import HARD_DAILY_CAP, IST, STYLE_SUFFIX, UTC, Settings
 from .http import redact
 from .imagegen import to_post_jpeg
 from .models import Recipe
-from .telegram_bot import draft_buttons
+from .telegram_bot import draft_buttons, source_buttons
 from .usage import QuotaReached, Usage
 
 log = logging.getLogger("app")
@@ -33,6 +34,7 @@ log = logging.getLogger("app")
 WAITING = ("drafted", "approved", "failed")  # drafts that can still take a photo and be posted
 DIRECT_NOTE = "direct post"  # /direct rows; left out of the dish list sent to Gemini
 MESSAGE_MEMORY = 300  # draft messages remembered so a photo sent as a reply finds its recipe
+LATE_LIMIT = timedelta(hours=3)  # a held post more than this late is moved to the next posting time
 
 
 class ConfigMissing(Exception):
@@ -229,9 +231,13 @@ class App:
             self.remember_messages(recipe, ids)
             return
         self.store_photo(recipe, photo)
+        if recipe.status == "scheduled":
+            self.tg.send(f"🖼 New photo saved for {recipe.label}. It still goes out "
+                         f"{sch.human_dt(sch.parse_dt(recipe.scheduled_at), self.now())}.")
+            return
         if recipe.status not in WAITING:
             self.store.update(recipe, status="drafted")
-        reply = self.post_now(recipe)
+        reply = self.post_or_hold(recipe)
         if reply:
             self.tg.send(reply)
 
@@ -243,7 +249,7 @@ class App:
         recipe = self.store.add(name, notes=DIRECT_NOTE)
         self.store.update(recipe, ig_caption=caption, fb_caption=caption, status="drafted")
         self.store_photo(recipe, photo)
-        reply = self.post_now(recipe)
+        reply = self.post_or_hold(recipe, force=True)  # the repeat check ran on the caption already
         if reply:
             self.tg.send(reply)
         return recipe
@@ -297,20 +303,127 @@ class App:
             lines.append("⚠️ " + "\n⚠️ ".join(errors))
             lines.append(f"Fix it, then send /post {r.id} to retry only the missing platform.")
         msg = "\n".join(lines)
-        self.tg.send(msg)
+        self.tg.send(msg, buttons=source_buttons(r.id) if posted_any and not r.media_source else None)
         return msg
 
-    def post_now(self, r: Recipe) -> str | None:
-        """Post now. Only the safety cap applies; retrying a half-posted item isn't a new post."""
-        if not (r.ig_post_url or r.fb_post_url):
-            now = self.now()
-            posted = self.posted_times()
-            if not sch.can_post_now(posted, now, HARD_DAILY_CAP):
-                nxt = sch.next_time_allowed(posted, now, HARD_DAILY_CAP)
-                return (f"⏳ Safety cap reached ({HARD_DAILY_CAP} posts in the last 24h). "
-                        f"Try /post {r.id} again {sch.human_dt(nxt, now)}.")
-        self.post_recipe(r)
-        return None  # post_recipe already replied
+    # ---- guardrails: daily cap, spacing, posting hours, dish repeats ----------
+    def limits(self) -> gr.Limits:
+        return gr.load_limits(self.store.config)
+
+    def busy_times(self, exclude: Recipe | None = None) -> list[datetime]:
+        """Posts already made (last 48 h) plus posts scheduled for later."""
+        times = list(self.posted_times())
+        for r in self.store.by_status("scheduled"):
+            at = sch.parse_dt(r.scheduled_at)
+            if at and (exclude is None or r.id != exclude.id):
+                times.append(at)
+        return times
+
+    def recent_repeat(self, name: str, exclude_id: int | None = None) -> Recipe | None:
+        """A post of the same dish in the last `repeat_days` days, or one already scheduled."""
+        days = self.limits().repeat_days
+        if days <= 0 or not name:
+            return None
+        cutoff = self.now() - timedelta(days=days)
+        for r in self.store.recipes():
+            if r.id == exclude_id or r.notes == DIRECT_NOTE and not r.post_date:
+                continue
+            when = sch.parse_dt(r.post_date) if r.status in ("posted", "posting") else \
+                (self.now() if r.status == "scheduled" else None)
+            if when and when >= cutoff and gr.same_dish(r.recipe_name, name):
+                return r
+        return None
+
+    def repeat_message(self, name: str, other: Recipe, override: str) -> str:
+        when = f"posted {other.post_date[:10]}" if other.status != "scheduled" else \
+            f"scheduled {sch.human_dt(sch.parse_dt(other.scheduled_at), self.now())}"
+        return (f"🔁 {name} looks like {other.label}, {when}. The plan says no dish twice within "
+                f"{self.limits().repeat_days} days, so I didn't post it. If it really is different, "
+                f"send {override}")
+
+    def post_or_hold(self, r: Recipe, explicit: bool = False, force: bool = False) -> str | None:
+        """Post now if the plan's limits allow it, otherwise schedule it for the next posting time.
+        `explicit` (/post, 📤 Post now) skips the posting-hours check but never the daily cap.
+        `force` (/post! or /add!) skips the dish-repeat check."""
+        if r.ig_post_url or r.fb_post_url:  # finishing a half-posted item isn't a new post
+            self.post_recipe(r)
+            return None
+        if not force and r.notes != DIRECT_NOTE:
+            other = self.recent_repeat(r.recipe_name, exclude_id=r.id)
+            if other:
+                return self.repeat_message(r.label, other, f"/post! {r.id}")
+        now, lim = self.now(), self.limits()
+        events = self.busy_times(exclude=r)
+        # hard safety cap across everything, as before
+        if not sch.can_post_now(self.posted_times(), now, HARD_DAILY_CAP):
+            nxt = sch.next_time_allowed(self.posted_times(), now, HARD_DAILY_CAP)
+            return (f"⏳ Safety cap reached ({HARD_DAILY_CAP} posts in the last 24h). "
+                    f"Try /post {r.id} again {sch.human_dt(nxt, now)}.")
+        reason = gr.why_not_now(events, now, lim, check_window=not explicit)
+        if reason is None:
+            if r.status == "scheduled":
+                self.store.update(r, status="drafted", scheduled_at="")
+            self.post_recipe(r)
+            return None
+        return self.hold(r, reason)
+
+    def hold(self, r: Recipe, reason: str) -> str:
+        now = self.now()
+        at = gr.next_slot(self.busy_times(exclude=r), now, self.limits())
+        if at is None:
+            self.store.update(r, status="drafted", scheduled_at="")
+            return f"⏳ Not posted: {reason}, and I found no free posting time in the next 60 days."
+        self.store.update(r, status="scheduled", scheduled_at=sch.fmt_dt(at), error="")
+        self.sync_next_due()
+        msg = (f"🗓 {r.label} is scheduled for {sch.human_dt(at, now)} because {reason}.\n"
+               f"/post {r.id} posts it now if today still has room · /unschedule {r.id} keeps it as a draft.")
+        if not self.inbox:
+            msg += "\n(No Worker inbox is set up, so it goes out with the first message you send me after that time.)"
+        return msg
+
+    def post_now(self, r: Recipe, force: bool = False) -> str | None:
+        """/post and the 📤 Post now button."""
+        return self.post_or_hold(r, explicit=True, force=force)
+
+    def publish_due(self) -> None:
+        """Post scheduled items whose time has come. Very late ones move to the next posting time."""
+        now = self.now()
+        for r in sorted(self.store.by_status("scheduled"), key=lambda x: x.scheduled_at):
+            at = sch.parse_dt(r.scheduled_at)
+            if at is None or at > now:
+                continue
+            if now - at > LATE_LIMIT:
+                self.tg.send(f"⏰ {r.label} missed its time ({sch.human_dt(at, now)}). " + self.hold(r, "it was late"))
+                continue
+            events = self.busy_times(exclude=r)
+            lim = self.limits()
+            if gr.why_not_now(events, now, lim, check_window=False):
+                self.tg.send(self.hold(r, "another post went out first"))
+                continue
+            self.store.update(r, status="drafted", scheduled_at="")
+            self.post_recipe(r)
+        self.sync_next_due()
+
+    def next_due(self) -> datetime | None:
+        times = [sch.parse_dt(r.scheduled_at) for r in self.store.by_status("scheduled")]
+        times = [t for t in times if t]
+        return min(times) if times else None
+
+    def sync_next_due(self) -> None:
+        """Tell the Worker when to start the next run (its cron checks every 15 minutes)."""
+        if not self.inbox:
+            return
+        due = self.next_due()
+        stored = self.store.config("next_due_synced", "")
+        value = due.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if due else ""
+        if value == stored:
+            return
+        self.inbox.set_next_due(value or None)
+        self.store.set_config("next_due_synced", value)
+
+    def tag_source(self, r: Recipe, source: str) -> str:
+        self.store.update(r, media_source=source)
+        return f"🏷 {r.label} tagged as {'AI image' if source == 'ai' else 'your own photo'}."
 
     def recover_stuck(self) -> None:
         """A run that died mid-post leaves status 'posting'. Flag it instead of guessing."""
@@ -380,6 +493,7 @@ class App:
         self._step("sheet cleanup", self.store.normalize)
         self._step("recovery", self.recover_stuck)
         self._step("telegram", self.handle_updates)
+        self._step("scheduled posts", self.publish_due)
         return 1 if self.errors else 0
 
 

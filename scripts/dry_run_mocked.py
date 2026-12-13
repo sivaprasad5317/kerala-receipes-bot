@@ -201,8 +201,8 @@ def simulate(verbose: bool = True) -> dict:
         rc2 = build(store, clock).run()
         seen = show_new(seen)
 
-        say("10:30 IST  /new and then a photo for #2, but this run uses --dry-run")
-        now["t"] = datetime(2026, 12, 7, 10, 30, tzinfo=IST)
+        say("Next day 11:00 IST  /new and then a photo for #2, but this run uses --dry-run")
+        now["t"] = datetime(2026, 12, 8, 11, 0, tzinfo=IST)  # one post a day: the 7th is already used
         world.updates += [
             {"update_id": 5, "message": {"chat": {"id": 42}, "text": "/new"}},
             {"update_id": 6, "message": {"message_id": 60, "chat": {"id": 42}, "caption": "2",

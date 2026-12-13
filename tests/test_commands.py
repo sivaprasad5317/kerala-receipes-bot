@@ -41,7 +41,7 @@ def test_add_drafts_now_and_idea_saves_for_later():
 def test_retired_commands_explain():
     app, _ = make_app(dt(7, 10))
     assert "No approval step" in run_cmd(app, "/approve 1")
-    assert "no schedule" in run_cmd(app, "/slots 09:00")
+    assert "post_times" in run_cmd(app, "/slots 09:00")
 
 
 def test_edit_captions_keep_newlines_and_validate():

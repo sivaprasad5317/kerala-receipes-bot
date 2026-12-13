@@ -8,8 +8,11 @@ through a Telegram bot. You make the photo in ChatGPT, the bot does everything e
   1. You send `/new` (or `/add Puttu and kadala`). Gemini writes the Instagram and Facebook captions and an
      image prompt. You get them as 3 messages; the last one is just the prompt, ready to copy.
   2. You paste the prompt into ChatGPT and send the image back to the bot as a reply to the draft.
-  3. The bot posts it to Instagram + Facebook right away and replies with the links.
-- **Nothing runs on a timer.** The bot only works when you message it. Each message starts a run on
+  3. The bot posts it to Instagram + Facebook and replies with the links, within the content plan's
+     limits (1 post a day by default, posting hours, no dish twice within 30 days). A photo that doesn't
+     fit is scheduled for the next posting time instead.
+- **Drafts and posts start from your messages.** The only timer is the Worker's 15-minute check for
+  scheduled posts (setup step 9G). Each message starts a run on
   GitHub through a small free Cloudflare Worker (setup step 9), and the reply comes in about a minute.
 - **Your data:** everything lives in one Google Sheet, which you can edit in the Google Sheets phone app.
 
@@ -74,18 +77,21 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/new` · `/new 3` | Draft the next dish from your saved ideas (or Gemini picks one). Up to 5 at once |
 | `/add Kappa biriyani \| Kottayam style` | Draft this dish now (the part after `\|` is optional notes) |
 | `/idea Avial` | Save a dish for a later `/new` (or type it into the Sheet) |
-| 📷 image as a **reply** to a draft | Posts it to Instagram + Facebook right away with that draft's captions |
+| 📷 image as a **reply** to a draft | Posts it to Instagram + Facebook with that draft's captions, or schedules it if today's limit is used or it's outside posting hours |
 | 📷 image with caption `12` | Same, for draft #12 |
 | 📷 image with no caption | Same, when only one draft is waiting for a photo (otherwise I ask which) |
 | 📷 image with caption `Pazham pori` | New dish from your photo: I write captions and show them with a 📤 Post now button |
 | `/queue` | Drafts waiting for your photo, saved ideas |
 | `/prompt 12` | Send #12's image prompt again |
-| `/post 12` | Retry a post that failed (only the missing platform is posted) |
+| `/post 12` | Post now (ignores posting hours, never the daily limit), or retry a post that failed (only the missing platform is posted) |
+| `/post! 12` · `/add! Avial` | Same as `/post` / `/add`, but skip the 30-day dish repeat check |
+| `/unschedule 12` | Keep a scheduled post as a draft instead |
+| 🤖 AI image · 📷 My own photo | Buttons under every "Posted" message: tag the image so results can be compared later |
 | `/editig 12 new caption…` | Replace the Instagram caption before you send the photo (max 2,200 chars, 5 hashtags) |
 | `/editfb 12 new caption…` | Replace the Facebook caption |
 | `/delete 12` | Drop a draft (same as `/skip 12`). Published posts are deleted in the IG/FB app |
-| `/status` | Posts in the last 24h, drafts waiting, free-tier usage |
-| 📷 photo with caption `/direct your caption…` | Posts that photo with exactly your caption on Instagram + Facebook right away. No Gemini, no draft. Instagram rules still checked (max 5 hashtags, 2,200 chars) |
+| `/status` | Posts today against the limit, next scheduled post, drafts waiting, free-tier usage |
+| 📷 photo with caption `/direct your caption…` | Posts that photo with exactly your caption on Instagram + Facebook (same limits; `/direct!` skips the repeat check). No Gemini, no draft. Instagram rules still checked (max 5 hashtags, 2,200 chars) |
 | `/direct your caption…` as a **reply** to a photo | Same, for captions longer than Telegram's 1,024-character photo caption limit |
 | `/test on` · `/test off` | Test mode: everything works (drafts, your photo, the Sheet) but nothing is published; you get "Would post…" instead |
 | `/help` | The list |
@@ -274,12 +280,26 @@ If the Worker can't start a run (for example the GitHub token expired), it tells
 nothing is lost: your messages wait in the inbox for 2 days. Fix it, then send any message, or press
 **Run workflow** on GitHub. `/teardown` instead of `/setup` disconnects the Worker.
 
+**G. Scheduled posts (Cron Trigger, free)**: Worker → **Settings → Triggers → Cron Triggers → Add** →
+`*/15 * * * *` (every 15 minutes) → **Add**. Each check reads one KV key, and only starts a GitHub run when a
+scheduled post is due. Without it, a scheduled post goes out with the first message you send after its time.
+(Paste the latest `worker/worker.js` first: the cron needs its `scheduled` handler.)
+
 ---
 
 ## 🚀 Posting, retries and deleting
 
-- **Posting is immediate:** the moment your image arrives for a draft, it's posted to Instagram + Facebook
-  and you get the links. There are no slots and no approval step.
+- **Posting follows the content plan:** when your image arrives it's posted right away if all of these hold,
+  otherwise it's scheduled for the next free posting time and you get a 🗓 message:
+  - fewer than `daily_post_limit` posts today (IST). Default **1**, at most 2 (the plan's ceiling);
+  - at least `min_gap_hours` (default **4**) since the last post;
+  - inside `post_window` (default **09:00-22:00** IST). `/post <id>` and 📤 Post now skip this one only.
+  Scheduled posts use `post_times` (default **11:00,19:30** IST, the plan's morning vs evening test).
+  A scheduled post that is more than 3 hours late (Worker down) moves to the next time instead of
+  going out at night. All five values are in the Sheet's **Config** tab; `/status` flags a bad value.
+- **No repeats:** the same dish isn't posted again within `repeat_days` (default **30**). The check knows
+  common spellings (biryani/biriyani, kozhi/chicken). `/add!`, `/post!`, `/direct!` or a photo caption
+  starting with `!` skip it when it really is a different dish.
 - **Safety cap:** at most **25 posts in 24h** (Instagram's API limit is 50). Before every Instagram publish
   the bot also checks `content_publishing_limit` and skips IG (still posting FB) if usage is near the quota.
 - **Never double-posts:** each platform's link is saved as soon as it's live. Retries only do the missing
@@ -294,7 +314,8 @@ nothing is lost: your messages wait in the inbox for 2 days. Fix it, then send a
 ## 🗂 The Google Sheet
 
 **Recipes** tab: `id, recipe_name, malayalam_name, notes, post_date, status, ig_caption, fb_caption,
-image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
+image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt, scheduled_at, media_source`
+(`media_source` is `ai` or `own`, from the buttons under each "Posted" message.)
 
 - **Add a recipe from the Sheets app:** type a `recipe_name` (and optionally `malayalam_name`, `notes`)
   on a new row. Leave `id` and `status` blank and the bot fills them in (`queued`).
@@ -313,6 +334,12 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt`
 | `gemini_calls`, `gemini_day` | today's free-tier usage counter |
 | `gemini_tokens`, `gemini_tokens_day` | Gemini tokens used today (shown in `/status`) |
 | `alerts_sent` | stops the same alert repeating, don't edit |
+| `daily_post_limit` | posts per IST day, 1 (default) or 2 |
+| `min_gap_hours` | hours between two posts (default 4) |
+| `post_window` | when posts may go out on their own, like `09:00-22:00` (IST) |
+| `post_times` | when held posts are scheduled, like `11:00,19:30` (IST) |
+| `repeat_days` | no dish twice within this many days (default 30; 0 turns the check off) |
+| `next_due_synced` | next scheduled post as told to the Worker, don't edit |
 
 Keys from the old scheduled version (`post_slots`, `max_posts_per_day`, `paused`, `auto_approve`,
 `image_source`, `images`, `images_day`) are no longer used. You can delete those rows.
@@ -355,6 +382,7 @@ app/
   telegram_bot.py  messages, photos, buttons (getUpdates fallback)
   commands.py      all /commands, photo matching and button callbacks
   scheduler.py     rolling 24h counter for the safety cap (pure functions)
+  guardrails.py    content-plan limits: posts per day, gap, posting hours, next slot, dish repeats
   meta.py          Facebook /photos, Instagram /media → poll → /media_publish, quota check
   usage.py         daily free-tier counters + alerts
   main.py          drafts, photo → post, the run + CLI

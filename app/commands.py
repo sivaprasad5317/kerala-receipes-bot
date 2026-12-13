@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
+from . import guardrails as gr
 from . import scheduler as sch
-from .config import HARD_DAILY_CAP, MAX_DRAFTS_PER_COMMAND
+from .config import MAX_DRAFTS_PER_COMMAND
 from .models import Recipe, validate_ig_caption
 
 if TYPE_CHECKING:
@@ -21,40 +23,43 @@ HELP = """🍛 Kerala Recipes bot
 /idea <dish> | <notes>: save a dish for a later /new
 
 Each draft comes as 3 messages: Instagram caption, Facebook caption, image prompt.
-Copy the prompt into ChatGPT, then send me the image as a reply to any of the 3 messages
-(or with the number as caption, like 12). I post it to Instagram + Facebook right away.
+Make the image (ChatGPT or your own photo), then send it as a reply to any of the 3 messages
+(or with the number as caption, like 12). I post it to Instagram + Facebook, within the plan's limits:
+max posts a day, a gap between posts and posting hours (Config tab). Otherwise I schedule it
+for the next posting time and post it then.
 
-/queue: drafts waiting for a photo, saved ideas
+/queue: drafts waiting for a photo, scheduled posts, saved ideas
 /prompt <id>: send a draft's image prompt again
-/post <id>: retry a post that failed
+/post <id>: post now (if today has room) or retry a post that failed
+/unschedule <id>: keep a scheduled post as a draft instead
+The same dish isn't posted twice within 30 days. To post it anyway: /add! dish or /post! <id>
 /editig <id> <text> · /editfb <id> <text>: replace a caption
 /delete <id>: drop a draft (same as /skip)
 /status: posts today and free-tier usage
-/direct <caption>: send as a photo's caption and I post that photo with that caption right away
+/direct <caption>: send as a photo's caption and I post that photo with that caption
   (no Gemini, same caption on Instagram + Facebook). For a long caption, reply to a photo with /direct <caption>.
 /test on|off: test mode, everything works but nothing is published
 
-Nothing runs on a timer: I only work when you message me."""
+After each post, tap 🤖 AI image or 📷 My own photo so we can compare how each does."""
 
-DIRECT_RE = re.compile(r"^/direct(?:@\w+)?(?:\s+(.*))?$", re.S | re.I)
+DIRECT_RE = re.compile(r"^/direct(!?)(?:@\w+)?(?:\s+(.*))?$", re.S | re.I)
 
 RETIRED = {
     "approve": "No approval step any more: send the photo as a reply to the draft and I post it.",
-    "slots": "There's no schedule any more: posts go out when you send the photo.",
-    "limit": "There's no daily schedule any more. Posts go out when you send the photo "
-             f"(safety cap: {HARD_DAILY_CAP} a day).",
+    "slots": "Posting times are in the Sheet's Config tab: post_times (like 11:00,19:30) and post_window.",
+    "limit": "The daily limit is daily_post_limit in the Sheet's Config tab (1 or 2).",
     "pause": "Nothing runs on its own any more, so there's nothing to pause.",
     "resume": "Nothing runs on its own any more, so there's nothing to resume.",
     "autoapprove": "No approval step any more: send the photo and I post it.",
     "images": "Images now always come from you: copy the prompt into ChatGPT and send me the image.",
-    "cancel": "There's no schedule any more. Use /delete <id> to drop a draft.",
-    "unschedule": "There's no schedule any more. Use /delete <id> to drop a draft.",
+    "cancel": "Use /unschedule <id> to keep a scheduled post as a draft, or /delete <id> to drop it.",
 }
 
 
 class CommandRouter:
     def __init__(self, app: "App"):
         self.app = app
+        self.force = False
 
     @property
     def tg(self):
@@ -72,19 +77,20 @@ class CommandRouter:
         message = update.get("message") or {}
         direct = DIRECT_RE.match((message.get("caption") or message.get("text") or "").strip())
         if direct:
-            self.on_direct(message, (direct.group(1) or "").strip())
+            self.on_direct(message, (direct.group(2) or "").strip(), force=bool(direct.group(1)))
             return
         if self._photo_file_id(message):
             self.on_photo(message)
             return
         text = (message.get("text") or "").strip()
-        m = re.match(r"^/(\w+)(?:@\w+)?\s*(.*)$", text, re.S) or \
+        m = re.match(r"^/(\w+)(?:!)?(?:@\w+)?\s*(.*)$", text, re.S) or \
             re.match(r"^(new|next|skip|status|queue|help|post|delete|prompt)\b[\s:#]*(.*)$",
                      text, re.S | re.I)  # plain words
         if not m:
             self.tg.send("Send /help to see what I can do.")
             return
         cmd, rest = m.group(1).lower(), m.group(2).strip()
+        self.force = text.startswith(f"/{m.group(1)}!")  # /add! and /post! skip the dish-repeat check
         if cmd in RETIRED:
             self.tg.send(RETIRED[cmd])
             return
@@ -131,10 +137,13 @@ class CommandRouter:
         dish, notes = self._dish(rest)
         if len(dish) < 2:
             return "Usage: /add Kappa biriyani | Kottayam style"
+        if not self.force:
+            other = self.app.recent_repeat(dish)
+            if other and other.status in ("posted", "posting", "scheduled"):
+                return self.app.repeat_message(f'"{dish}"', other, f"/add! {rest}")
         existing = next((r for r in self.store.recipes()
-                         if r.recipe_name.strip().lower() == dish.lower()), None)
-        if existing and existing.status in ("posted", "posting"):
-            return f'"{dish}" is already posted ({existing.label}). Pick another dish.'
+                         if r.recipe_name.strip().lower() == dish.lower()
+                         and r.status not in ("posted", "posting", "skipped")), None)
         if existing and existing.status in ("drafted", "approved") and existing.ig_caption:
             self.app.send_draft(existing)
             return None
@@ -157,6 +166,11 @@ class CommandRouter:
         out = ["📋 Queue", "\n📷 Drafts waiting for your photo:"]
         out += [f"• {r.label}" + (f" (last try failed: {r.error[:60]})" if r.status == "failed" else "")
                 for r in waiting] or ["• none. Send /new"]
+        scheduled = sorted(self.store.by_status("scheduled"), key=lambda r: r.scheduled_at)
+        if scheduled:
+            now = self.app.now()
+            out.append("\n🗓 Scheduled:")
+            out += [f"• {r.label}: {sch.human_dt(sch.parse_dt(r.scheduled_at), now)}" for r in scheduled]
         out.append(f"\n💡 Saved ideas ({len(queued)}):")
         out += [f"• {r.label}" for r in queued[:10]] or ["• none (I'll ask Gemini for ideas)"]
         if len(queued) > 10:
@@ -181,7 +195,17 @@ class CommandRouter:
             return f"{r.label} is being posted right now."
         if not r.image_url or not r.ig_caption:
             return f"{r.label} has no photo yet. Reply to its draft with your image and I'll post it."
-        return self.app.post_now(r)
+        return self.app.post_now(r, force=self.force)
+
+    def cmd_unschedule(self, rest: str) -> str:
+        r, err = self._recipe(rest)
+        if not r:
+            return err
+        if r.status != "scheduled":
+            return f"{r.label} isn't scheduled (it's {r.status})."
+        self.store.update(r, status="drafted", scheduled_at="")
+        self.app.sync_next_due()
+        return f"↩️ {r.label} is a draft again. /post {r.id} when you want it out."
 
     def _edit(self, rest: str, field: str, platform: str) -> str:
         m = re.match(r"^#?(\d+)\s+(.+)$", rest, re.S)
@@ -213,7 +237,10 @@ class CommandRouter:
         if r.status in ("posted", "posting"):
             return (f"{r.label} is already published. Delete it from the Instagram/Facebook app "
                     "(⋯ on the post → Delete).")
-        self.store.update(r, status="skipped", post_date="")
+        was_scheduled = r.status == "scheduled"
+        self.store.update(r, status="skipped", post_date="", scheduled_at="")
+        if was_scheduled:
+            self.app.sync_next_due()
         return f"🗑 {r.label} dropped. (Set its status back to queued in the Sheet to undo.)"
 
     def cmd_skip(self, rest: str) -> str:
@@ -233,14 +260,24 @@ class CommandRouter:
     def cmd_status(self, rest: str) -> str:
         app, now = self.app, self.app.now()
         posted = sch.rolling_count(app.posted_times(), now)
-        return "\n".join([
+        lim = app.limits()
+        today = gr.posts_on(app.posted_times(), now.date())
+        nxt = app.next_due()
+        lines = [
             f"📊 Status ({now:%a %d %b, %H:%M} IST)",
-            f"Posts in the last 24h: {posted} (safety cap {HARD_DAILY_CAP})",
+            f"Posts today: {today} of {lim.per_day} allowed · last 24h: {posted}",
+            f"Posting hours {lim.window[0]:%H:%M}-{lim.window[1]:%H:%M}, times "
+            f"{sch.format_slots(lim.times)}, at least {lim.min_gap.seconds // 3600} h apart, "
+            f"no repeat dish within {lim.repeat_days} days",
+            f"Next scheduled post: {sch.human_dt(nxt, now) if nxt else 'none'}",
             f"Drafts waiting for your photo: {len(app.waiting_for_photo())}",
             f"Saved ideas: {len(self.store.by_status('queued'))}",
             f"Free-tier usage today: {app.usage.summary()} · {app.tokens_today():,} tokens",
             f"Test mode: {'ON 🧪 (nothing is published)' if app.test_mode else 'off'}",
-        ])
+        ]
+        if lim.problems:
+            lines.append("⚠️ Config tab: " + "; ".join(lim.problems))
+        return "\n".join(lines)
 
     # ---- your photos --------------------------------------------------------
     @staticmethod
@@ -261,7 +298,11 @@ class CommandRouter:
         if m:
             return self._recipe(m.group(1))
         if caption:
-            dish, notes = self._dish(caption)
+            force = caption.startswith("!")
+            dish, notes = self._dish(caption.lstrip("! "))
+            other = None if force else self.app.recent_repeat(dish)
+            if other and other.status in ("posted", "posting", "scheduled"):
+                return None, self.app.repeat_message(f'"{dish}"', other, f"the photo again with caption !{dish}")
             r = next((x for x in self.store.recipes()
                       if x.recipe_name.strip().lower() == dish.lower() and x.status not in ("posted", "posting")),
                      None)
@@ -291,12 +332,12 @@ class CommandRouter:
         if r.status in ("posted", "posting") or r.ig_post_url or r.fb_post_url:
             self.tg.send(f"{r.label} is already posted, so I didn't use this photo.")
             return
-        self.tg.send(f"📷 Got it. {'Posting' if r.ig_caption else 'Writing captions for'} {r.label}…")
+        self.tg.send(f"📷 Got it. {'Working on' if r.ig_caption else 'Writing captions for'} {r.label}…")
         photo = self.tg.download_file(self._photo_file_id(message))
         self.app.photo_and_post(r, photo)
 
     # ---- /direct: your photo + your caption, posted as is --------------------
-    def on_direct(self, message: dict, caption: str) -> None:
+    def on_direct(self, message: dict, caption: str, force: bool = False) -> None:
         """Photo with caption "/direct <text>", or "/direct <text>" as a reply to a photo."""
         file_id = self._photo_file_id(message) or self._photo_file_id(message.get("reply_to_message") or {})
         if not file_id:
@@ -310,7 +351,16 @@ class CommandRouter:
         if problem:
             self.tg.send(f"❌ Not posted. {problem}")
             return
-        self.tg.send("📤 Posting your photo with your caption…")
+        if not force:
+            first = caption.strip().splitlines()[0]
+            cutoff = self.app.now() - timedelta(days=self.app.limits().repeat_days)
+            for r in self.store.recipes():
+                when = sch.parse_dt(r.post_date)
+                if r.status in ("posted", "posting") and when and when >= cutoff and r.notes != "direct post" \
+                        and gr.mentions_dish(first, r.recipe_name):
+                    self.tg.send(self.app.repeat_message("This caption", r, "it again with /direct! instead of /direct"))
+                    return
+        self.tg.send("📤 Got it: your photo with your caption…")
         self.app.direct_post(self.tg.download_file(file_id), caption)
 
     # ---- inline buttons -----------------------------------------------------
@@ -321,6 +371,10 @@ class CommandRouter:
         r, err = self._recipe(raw_id)
         if not r:
             self.tg.send(err)
+            return
+        if action in ("src_ai", "src_own"):  # tag a post: AI image or your own photo
+            self.tg.remove_buttons(message_id)
+            self.tg.send(self.app.tag_source(r, action[4:]))
             return
         self.tg.remove_buttons(message_id)  # stale buttons can't be tapped twice
         if r.status in ("posted", "posting", "skipped"):

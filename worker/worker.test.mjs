@@ -1,7 +1,7 @@
 // Run with: node --test worker/worker.test.mjs   (no npm packages needed; all network calls are mocked)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import worker from "./worker.js";
+import worker, { checkDue } from "./worker.js";
 
 function makeEnv() {
   const store = new Map();
@@ -14,6 +14,7 @@ function makeEnv() {
     INBOX: {
       store,
       async put(k, v, opts) { store.set(k, { v, opts }); },
+      async get(k) { return store.has(k) ? store.get(k).v : null; },
     },
   };
 }
@@ -149,4 +150,19 @@ test("/check all green", async () => {
   const text = await res.text();
   assert.match(text, /^✅ Everything checks out/);
   assert.match(text, /GitHub can start runs: yes/);
+});
+
+test("cron starts a run only once the next post time has passed", async () => {
+  const calls = mockFetch();
+  const env = makeEnv();
+  const t = Date.parse("2026-12-14T05:30:00Z");
+  assert.equal(await checkDue(env, t), "nothing");
+  await env.INBOX.put("meta:next_due", "2026-12-14T05:30:00Z");
+  assert.equal(await checkDue(env, t - 60000), "later");
+  assert.equal(calls.length, 0);
+  assert.equal(await checkDue(env, t + 60000), "started");
+  const gh = calls.find((x) => x.url.includes("/dispatches"));
+  assert.deepEqual(JSON.parse(gh.init.body), { ref: "main", inputs: { command: "run", source: "cron" } });
+  assert.equal(await checkDue(env, t + 16 * 60000), "already-started");
+  assert.equal(await checkDue(env, t + 45 * 60000), "started"); // the bot didn't clear it: try again
 });
