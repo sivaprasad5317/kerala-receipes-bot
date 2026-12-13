@@ -1,8 +1,8 @@
 """The weekly content plan and caption rules (pure functions).
 
-The plan gives each weekday a format and a pillar (Config key `weekly_plan`). Reels are made by hand
-(the bot can't post video yet) and logged with /did, so the bot drafts for the next open
-non-Reel day and writes the caption for that day's format.
+The plan gives each weekday a format and a pillar (Config key `weekly_plan`). Reels start from your
+video (send it to the bot) and photo drafts from /new, so /new drafts for the next open non-Reel day
+and writes the caption for that day's format.
 """
 from __future__ import annotations
 
@@ -116,18 +116,21 @@ def caption_problem(text: str, recent_openings: list[str], which: str) -> str | 
 
 
 # ---- weekly targets (30-day plan, 14 Dec 2026 to 10 Jan 2027) --------------------
-# (week starting Monday, avg Facebook views per post, interactions per 100 views or None)
+# (week starting Monday, avg Facebook views per post, interactions per 100 views, Reel watch seconds)
 WEEK_TARGETS = [
-    (date(2026, 12, 14), 150, None),
-    (date(2026, 12, 21), 200, 1.0),
-    (date(2026, 12, 28), 250, None),
-    (date(2027, 1, 4), 300, 1.5),
+    (date(2026, 12, 14), 150, None, None),
+    (date(2026, 12, 21), 200, 1.0, 6),
+    (date(2026, 12, 28), 250, None, 7),
+    (date(2027, 1, 4), 300, 1.5, 8),
 ]
+FOLLOWS_PER_1000_TARGET = 5  # week 4 target, from Facebook Reels (the only follows the API gives per post)
 
 
-def target_for(week: date) -> tuple[int, float | None]:
-    views, per100 = WEEK_TARGETS[0][1], None
-    for start, v, p in WEEK_TARGETS:
+def target_for(week: date) -> tuple[int, float | None, int | None]:
+    views, per100, watch = WEEK_TARGETS[0][1], None, None
+    for start, v, p, w in WEEK_TARGETS:
         if week >= start:
-            views, per100 = v, p if p is not None else per100
-    return views, per100
+            views = v
+            per100 = p if p is not None else per100
+            watch = w if w is not None else watch
+    return views, per100, watch
