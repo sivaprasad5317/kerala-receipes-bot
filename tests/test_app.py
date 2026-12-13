@@ -161,7 +161,7 @@ def test_ignores_strangers_but_advances_offset():
 def test_command_error_is_reported_and_run_continues():
     app, _ = make_app(dt(7, 10))
 
-    def boom(recipe):
+    def boom(recipe, **kw):
         app.gemini.on_call()
         raise RuntimeError("gemini down")
     app.gemini.draft = boom

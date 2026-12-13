@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from . import guardrails as gr
+from . import plan as pl
 from . import scheduler as sch
 from .config import MAX_DRAFTS_PER_COMMAND
 from .models import Recipe, validate_ig_caption
@@ -28,6 +29,9 @@ Make the image (ChatGPT or your own photo), then send it as a reply to any of th
 max posts a day, a gap between posts and posting hours (Config tab). Otherwise I schedule it
 for the next posting time and post it then.
 
+/week: this week's plan (format and pillar per day) and what's done · /week next
+/did <format> <dish>: log a post you made yourself today, like /did reel Mutta Roast
+  (formats: reel, photo, recipe_card, text). Reels are made by hand, so log them here.
 /queue: drafts waiting for a photo, scheduled posts, saved ideas
 /prompt <id>: send a draft's image prompt again
 /post <id>: post now (if today has room) or retry a post that failed
@@ -197,6 +201,21 @@ class CommandRouter:
             return f"{r.label} has no photo yet. Reply to its draft with your image and I'll post it."
         return self.app.post_now(r, force=self.force)
 
+    def cmd_week(self, rest: str) -> str:
+        return self.app.week_view(1 if rest.strip().lower() in ("next", "+1") else 0)
+
+    def cmd_did(self, rest: str) -> str:
+        m = re.match(r"^(\w+)\s+(.+)$", rest.strip(), re.S)
+        if not m or m.group(1).lower() not in pl.FORMATS:
+            return "Usage: /did reel Mutta Roast (formats: " + ", ".join(pl.FORMATS) + ")"
+        fmt, dish = m.group(1).lower(), m.group(2).strip()
+        other = self.app.recent_repeat(dish)
+        r = self.app.log_by_hand(fmt, dish)
+        out = f"✅ Logged {r.label} as today's {pl.FORMATS[fmt]} (by hand)."
+        if other:
+            out += f"\n🔁 Heads-up: {other.label} was posted {other.post_date[:10]}, within the repeat window."
+        return out + "\nSee the week: /week"
+
     def cmd_unschedule(self, rest: str) -> str:
         r, err = self._recipe(rest)
         if not r:
@@ -360,6 +379,10 @@ class CommandRouter:
                         and gr.mentions_dish(first, r.recipe_name):
                     self.tg.send(self.app.repeat_message("This caption", r, "it again with /direct! instead of /direct"))
                     return
+            if pl.malayalam_share(caption) > 0.3:
+                self.tg.send("🔤 The plan says English captions only, and this one is mostly Malayalam, "
+                             "so I didn't post it. To post it anyway: /direct! instead of /direct")
+                return
         self.tg.send("📤 Got it: your photo with your caption…")
         self.app.direct_post(self.tg.download_file(file_id), caption)
 

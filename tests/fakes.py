@@ -94,13 +94,15 @@ class FakeGemini:
         self.drafts = 0
         self.suggestions = 0
 
-    def draft(self, recipe):
+    def draft(self, recipe, fmt="photo", avoid=None):
+        self.last_fmt, self.last_avoid = fmt, avoid
         self.on_call()
         self.drafts += 1
         return DraftContent(instagram_caption=IG_CAPTION, facebook_caption=FB_CAPTION,
                             image_prompt=f"{recipe.recipe_name} on a banana leaf, overhead shot")
 
-    def draft_new(self, existing):
+    def draft_new(self, existing, fmt="photo", pillar="", avoid=None):
+        self.last_fmt, self.last_pillar, self.last_avoid = fmt, pillar, avoid
         self.on_call()
         self.suggestions += 1
         name = f"Gemini Dish {self.suggestions}"

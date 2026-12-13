@@ -86,6 +86,8 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/post 12` | Post now (ignores posting hours, never the daily limit), or retry a post that failed (only the missing platform is posted) |
 | `/post! 12` · `/add! Avial` | Same as `/post` / `/add`, but skip the 30-day dish repeat check |
 | `/unschedule 12` | Keep a scheduled post as a draft instead |
+| `/week` · `/week next` | The weekly plan (format + pillar per day) with what's posted ✅, scheduled 🗓, drafted 📝 or missing ❌ |
+| `/did reel Mutta Roast` | Log a post you made yourself today (formats `reel`, `photo`, `recipe_card`, `text`). Reels are made by hand, so log them here: the week view and the 30-day repeat check then know about them |
 | 🤖 AI image · 📷 My own photo | Buttons under every "Posted" message: tag the image so results can be compared later |
 | `/editig 12 new caption…` | Replace the Instagram caption before you send the photo (max 2,200 chars, 5 hashtags) |
 | `/editfb 12 new caption…` | Replace the Facebook caption |
@@ -103,10 +105,19 @@ own (nothing else in it, so you can long-press → Copy → paste into ChatGPT).
 your image. Tip: send the image as a **file** (📎 → File) for full quality. The bot fixes the rotation,
 fits it to Instagram's 4:5 (1080×1350) and adds your watermark.
 
+**Weekly plan:** `/new` writes the draft for the next open day of the plan that isn't a Reel day, in that
+day's format, and Gemini picks a dish for that day's pillar. The default plan (Config key `weekly_plan`):
+Mon Reel/Breakfast, Tue Photo + question/Food culture, Wed Reel/Kerala food abroad, Thu Recipe card/Festival
+special, Fri Reel/Tea-time snack, Sat Story post/Community, Sun Reel/One-dish classic. Each Facebook
+caption follows its format: a question for photo days, ingredients and steps for recipe cards, a memory
+and a question for story posts. Captions never reuse the opening line of the last 15 posts, never use stock
+lines ("There is something very comforting…", "let me know in the comments"), and must be mostly English
+(`/direct!` overrides that for your own caption).
+
 **Captions:** written in plain, warm English and kept within Instagram's rules: a hook under ~110
 characters (Instagram cuts the caption at about 125 with "… more"), 2–4 short lines, a call to action,
-at most **5 hashtags** (Instagram's limit since December 2025), no links. Facebook gets a longer, story-style
-post with ingredients and steps and up to 3 hashtags.
+at most **5 hashtags** (Instagram's limit since December 2025), no links. Facebook gets the caption for that
+day's format (see Weekly plan above) and at most 2 hashtags.
 
 ---
 
@@ -314,8 +325,9 @@ scheduled post is due. Without it, a scheduled post goes out with the first mess
 ## 🗂 The Google Sheet
 
 **Recipes** tab: `id, recipe_name, malayalam_name, notes, post_date, status, ig_caption, fb_caption,
-image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt, scheduled_at, media_source`
-(`media_source` is `ai` or `own`, from the buttons under each "Posted" message.)
+image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt, scheduled_at, media_source, format, pillar, planned_for`
+(`media_source` is `ai` or `own`, from the buttons under each "Posted" message.) Plus `format`, `pillar`
+and `planned_for` (the plan day a draft was written for). Rows logged with `/did` have notes `by hand`.
 
 - **Add a recipe from the Sheets app:** type a `recipe_name` (and optionally `malayalam_name`, `notes`)
   on a new row. Leave `id` and `status` blank and the bot fills them in (`queued`).
@@ -339,6 +351,7 @@ image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt, scheduled_
 | `post_window` | when posts may go out on their own, like `09:00-22:00` (IST) |
 | `post_times` | when held posts are scheduled, like `11:00,19:30` (IST) |
 | `repeat_days` | no dish twice within this many days (default 30; 0 turns the check off) |
+| `weekly_plan` | `Mon=reel/Breakfast, Tue=photo/Food culture, …`: format (`reel`, `photo`, `recipe_card`, `text`) and pillar per day |
 | `next_due_synced` | next scheduled post as told to the Worker, don't edit |
 
 Keys from the old scheduled version (`post_slots`, `max_posts_per_day`, `paused`, `auto_approve`,
@@ -382,6 +395,7 @@ app/
   telegram_bot.py  messages, photos, buttons (getUpdates fallback)
   commands.py      all /commands, photo matching and button callbacks
   scheduler.py     rolling 24h counter for the safety cap (pure functions)
+  plan.py          weekly plan (format + pillar per day), caption rules per format, English check
   guardrails.py    content-plan limits: posts per day, gap, posting hours, next slot, dish repeats
   meta.py          Facebook /photos, Instagram /media → poll → /media_publish, quota check
   usage.py         daily free-tier counters + alerts
