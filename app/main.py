@@ -31,6 +31,7 @@ log = logging.getLogger("app")
 
 
 WAITING = ("drafted", "approved", "failed")  # drafts that can still take a photo and be posted
+DIRECT_NOTE = "direct post"  # /direct rows; left out of the dish list sent to Gemini
 MESSAGE_MEMORY = 300  # draft messages remembered so a photo sent as a reply finds its recipe
 
 
@@ -131,7 +132,8 @@ class App:
     # ---- drafts -------------------------------------------------------------
     def waiting_for_photo(self) -> list[Recipe]:
         """Drafts with captions that are waiting for your image."""
-        return [r for r in self.store.recipes() if r.status in WAITING and r.ig_caption]
+        return [r for r in self.store.recipes()
+                if r.status in WAITING and r.ig_caption and r.notes != DIRECT_NOTE]
 
     def create_draft(self, recipe: Recipe | None = None) -> Recipe:
         """Write captions + an image prompt for the next queued dish (or a Gemini idea) and send them."""
@@ -141,7 +143,8 @@ class App:
         if not self.usage.has("gemini"):
             self.usage.consume("gemini")  # sends the (throttled) alert and raises QuotaReached
         if recipe is None:  # Gemini picks the dish and writes the post in one call
-            content = self.gemini.draft_new(self.store.existing_names())
+            dishes = [r.recipe_name for r in self.store.recipes() if r.recipe_name and r.notes != DIRECT_NOTE]
+            content = self.gemini.draft_new(dishes)
             recipe = self.store.add(content.recipe_name, content.malayalam_name, content.notes)
             log.info("Queue was empty; Gemini picked %s", recipe.label)
         else:
@@ -231,6 +234,19 @@ class App:
         reply = self.post_now(recipe)
         if reply:
             self.tg.send(reply)
+
+    def direct_post(self, photo: bytes, caption: str) -> Recipe:
+        """/direct: post your photo with your own caption on both platforms right away. No Gemini.
+        Saved as a Sheet row (notes "direct post") so links, retries and the safety cap work as usual."""
+        first = caption.strip().splitlines()[0]
+        name = (first[:57] + "…") if len(first) > 60 else first
+        recipe = self.store.add(name, notes=DIRECT_NOTE)
+        self.store.update(recipe, ig_caption=caption, fb_caption=caption, status="drafted")
+        self.store_photo(recipe, photo)
+        reply = self.post_now(recipe)
+        if reply:
+            self.tg.send(reply)
+        return recipe
 
     # ---- posting ------------------------------------------------------------
     def post_recipe(self, r: Recipe) -> str:

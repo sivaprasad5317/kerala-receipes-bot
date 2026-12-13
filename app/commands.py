@@ -30,9 +30,13 @@ Copy the prompt into ChatGPT, then send me the image as a reply to any of the 3 
 /editig <id> <text> · /editfb <id> <text>: replace a caption
 /delete <id>: drop a draft (same as /skip)
 /status: posts today and free-tier usage
+/direct <caption>: send as a photo's caption and I post that photo with that caption right away
+  (no Gemini, same caption on Instagram + Facebook). For a long caption, reply to a photo with /direct <caption>.
 /test on|off: test mode, everything works but nothing is published
 
 Nothing runs on a timer: I only work when you message me."""
+
+DIRECT_RE = re.compile(r"^/direct(?:@\w+)?(?:\s+(.*))?$", re.S | re.I)
 
 RETIRED = {
     "approve": "No approval step any more: send the photo as a reply to the draft and I post it.",
@@ -66,6 +70,10 @@ class CommandRouter:
             self.on_callback(update["callback_query"])
             return
         message = update.get("message") or {}
+        direct = DIRECT_RE.match((message.get("caption") or message.get("text") or "").strip())
+        if direct:
+            self.on_direct(message, (direct.group(1) or "").strip())
+            return
         if self._photo_file_id(message):
             self.on_photo(message)
             return
@@ -286,6 +294,24 @@ class CommandRouter:
         self.tg.send(f"📷 Got it. {'Posting' if r.ig_caption else 'Writing captions for'} {r.label}…")
         photo = self.tg.download_file(self._photo_file_id(message))
         self.app.photo_and_post(r, photo)
+
+    # ---- /direct: your photo + your caption, posted as is --------------------
+    def on_direct(self, message: dict, caption: str) -> None:
+        """Photo with caption "/direct <text>", or "/direct <text>" as a reply to a photo."""
+        file_id = self._photo_file_id(message) or self._photo_file_id(message.get("reply_to_message") or {})
+        if not file_id:
+            self.tg.send("📷 /direct needs a photo: send the photo with the caption /direct your caption, "
+                         "or reply to a photo with /direct your caption.")
+            return
+        if not caption:
+            self.tg.send("✍️ Add the caption after /direct, like: /direct Sunday puttu and kadala 🥥 #keralafood")
+            return
+        problem = validate_ig_caption(caption)
+        if problem:
+            self.tg.send(f"❌ Not posted. {problem}")
+            return
+        self.tg.send("📤 Posting your photo with your caption…")
+        self.app.direct_post(self.tg.download_file(file_id), caption)
 
     # ---- inline buttons -----------------------------------------------------
     def on_callback(self, cq: dict) -> None:
