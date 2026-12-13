@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from . import http
 from .models import DraftContent, NewDishDraft, Recipe
+from .plan import FB_GUIDE, caption_problem, opening
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +41,9 @@ Notes from the page owner: {notes}
 
 NEW_DISH_HEAD = """Pick ONE classic or much-loved Kerala dish for our next post, then write the post for it.
 It must NOT be any of these (already on the page): {existing}
-Prefer variety: rotate between breakfast, curries, seafood, snacks, payasam and festival dishes.
+It is for this content pillar: {pillar}. Pick a dish that fits it.
+Favour what works on the page: tea-time snacks, Kerala breakfasts, one-dish classics and festival dishes.
+Avoid plain everyday curries (theeyal, pulissery, mutton curry) as a standalone post.
 """
 
 DRAFT_KEYS = """  "instagram_caption": string,
@@ -65,9 +68,14 @@ instagram_caption rules:
 - Then a blank line and EXACTLY 5 specific hashtags (dish, Kerala food, occasion or cuisine).
 - No links. 300-900 characters in total.
 
-facebook_caption rules:
-- A short warm memory or context (2-3 sentences), a short ingredient list (bullet lines with quantities),
-  4-6 numbered steps, a friendly closing question, then at most 3 hashtags.
+facebook_caption rules (post format: {fmt}):
+- {fb_guide}
+- Facebook shows about 2 lines before "See more", so the first 2 lines must work alone.
+- Then at most 2 hashtags (#KeralaFood and the dish name). No all-caps titles.
+
+Both captions:
+- Do not start like any of these recent posts: {avoid}
+- Never use: "there is something very comforting", "let me know in the comments", "watch till the end".
 
 image_prompt rules (it must look like a real photo, not AI art):
 - Describe exactly how THIS dish looks in real life: true colour, texture, consistency, how it's portioned
@@ -180,25 +188,44 @@ class Gemini:
                         "Fix that and return ONLY the corrected JSON object.")
         raise GeminiError(f"Gemini gave invalid output {MAX_ATTEMPTS} times: {last_error}")
 
-    def _rules(self, keys: str) -> str:
-        return RULES.format(keys=keys, handle=f" {self.handle}" if self.handle else "")
+    def _rules(self, keys: str, fmt: str, avoid: list[str]) -> str:
+        fmt = fmt if fmt in FB_GUIDE else "photo"
+        shown = "; ".join(f'"{a}"' for a in avoid[:12]) or "none"
+        return RULES.format(keys=keys, handle=f" {self.handle}" if self.handle else "", fmt=fmt,
+                            fb_guide=FB_GUIDE[fmt], avoid=shown)
 
-    def draft(self, recipe: Recipe) -> DraftContent:
+    @staticmethod
+    def _caption_check(avoid: list[str]) -> Callable[[DraftContent], str | None]:
+        recent = {opening(a) for a in avoid if a}
+
+        def check(c: DraftContent) -> str | None:
+            return caption_problem(c.instagram_caption, recent, "instagram_caption") or \
+                caption_problem(c.facebook_caption, recent, "facebook_caption")
+        return check
+
+    def draft(self, recipe: Recipe, fmt: str = "photo", avoid: list[str] | None = None) -> DraftContent:
+        """`avoid`: first lines of recent captions, so openings don't repeat."""
+        avoid = list(avoid or [])
         prompt = self._voice() + "\n\n" + DISH_HEAD.format(
             name=recipe.recipe_name,
             ml=recipe.malayalam_name or "(add the Malayalam name if you know it)",
             notes=recipe.notes or "none",
-        ) + self._rules(DRAFT_KEYS)
-        return self.structured(prompt, DraftContent)
+        ) + self._rules(DRAFT_KEYS, fmt, avoid)
+        return self.structured(prompt, DraftContent, check=self._caption_check(avoid))
 
-    def draft_new(self, existing: list[str]) -> NewDishDraft:
+    def draft_new(self, existing: list[str], fmt: str = "photo", pillar: str = "",
+                  avoid: list[str] | None = None) -> NewDishDraft:
         """Pick a new dish AND write its post in one call (half the calls and tokens of two)."""
         taken = {_norm(n) for n in existing}
+        avoid = list(avoid or [])
+        captions_ok = self._caption_check(avoid)
 
         def check(s: NewDishDraft) -> str | None:
-            return f'"{s.recipe_name}" is already on the page, pick another dish' \
-                if _norm(s.recipe_name) in taken else None
+            if _norm(s.recipe_name) in taken:
+                return f'"{s.recipe_name}" is already on the page, pick another dish'
+            return captions_ok(s)
 
         names = ", ".join(existing[-RECENT_DISHES:]) or "none yet"
-        prompt = self._voice() + "\n\n" + NEW_DISH_HEAD.format(existing=names) + self._rules(NEW_DISH_KEYS)
+        prompt = self._voice() + "\n\n" + NEW_DISH_HEAD.format(existing=names, pillar=pillar or "any") \
+            + self._rules(NEW_DISH_KEYS, fmt, avoid)
         return self.structured(prompt, NewDishDraft, check=check)

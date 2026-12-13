@@ -81,7 +81,7 @@ class World:
                                      "Soft, steaming and full of fresh coconut.\n"
                                      "The breakfast every Malayali abroad misses most.\n"
                                      "Save this and share it with someone who's far from home.\n\n" + TAGS,
-                "facebook_caption": f"Some mornings just smell like home. {dish} on a banana leaf, "
+                "facebook_caption": f"{dish}: some mornings just smell like home. On a banana leaf, "
                                     "the whole family around the table...\n\nIngredients:\n- 2 cups rice flour"
                                     "\n- 1 cup grated coconut\n- Salt\n\n1. Wet the flour\n2. Layer with "
                                     "coconut\n3. Steam 8 minutes\n4. Serve hot\n\nWhat's your favourite "

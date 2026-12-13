@@ -44,7 +44,7 @@ def test_direct_respects_test_mode_and_stays_out_of_the_draft_flow():
     assert not app.meta.ig_posts and "Would post" in app.tg.texts and r.status == "drafted"
     assert app.waiting_for_photo() == []  # a later photo won't be matched to it
     seen, real = [], app.gemini.draft_new
-    app.gemini.draft_new = lambda existing: seen.append(list(existing)) or real(existing)
+    app.gemini.draft_new = lambda existing, **kw: seen.append(list(existing)) or real(existing, **kw)
     app.create_draft()
     assert seen == [[]]  # direct posts aren't sent to Gemini as dish names
 

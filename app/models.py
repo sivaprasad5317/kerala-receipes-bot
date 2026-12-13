@@ -16,6 +16,8 @@ RECIPE_HEADERS = [
     "image_prompt",
     # additive (posting guardrails): when a held post goes out, and whether the image was AI-made
     "scheduled_at", "media_source",
+    # additive (weekly plan): post format and content pillar
+    "format", "pillar", "planned_for",
 ]
 
 # \w misses Malayalam vowel signs (combining marks), so include the block explicitly.
@@ -24,7 +26,7 @@ RECIPE_HEADERS = [
 IG_MAX_HASHTAGS = 5
 IG_MAX_CHARS = 2200
 IG_HOOK_CHARS = 125
-FB_MAX_HASHTAGS = 3
+FB_MAX_HASHTAGS = 2  # content plan: 1 or 2 hashtags on Facebook
 
 HASHTAG_RE = re.compile(r"(?<![\w#])#[\wഀ-ൿ]+")
 
@@ -47,6 +49,9 @@ class Recipe:
     image_prompt: str = ""
     scheduled_at: str = ""
     media_source: str = ""  # "ai" | "own" | "" (not tagged yet)
+    format: str = ""        # reel | photo | recipe_card | text (see plan.FORMATS)
+    pillar: str = ""
+    planned_for: str = ""   # YYYY-MM-DD: the plan day a draft was written for
     row: int = field(default=0, repr=False)  # 1-based sheet row
 
     @property

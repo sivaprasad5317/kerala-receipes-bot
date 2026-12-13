@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 
 from . import guardrails as gr
+from . import plan as pl
 from . import scheduler as sch
 from .commands import CommandRouter
 from .config import HARD_DAILY_CAP, IST, STYLE_SUFFIX, UTC, Settings
@@ -33,6 +34,7 @@ log = logging.getLogger("app")
 
 WAITING = ("drafted", "approved", "failed")  # drafts that can still take a photo and be posted
 DIRECT_NOTE = "direct post"  # /direct rows; left out of the dish list sent to Gemini
+HAND_NOTE = "by hand"  # rows logged with /did (posted outside the bot, e.g. Reels)
 MESSAGE_MEMORY = 300  # draft messages remembered so a photo sent as a reply finds its recipe
 LATE_LIMIT = timedelta(hours=3)  # a held post more than this late is moved to the next posting time
 
@@ -137,35 +139,127 @@ class App:
         return [r for r in self.store.recipes()
                 if r.status in WAITING and r.ig_caption and r.notes != DIRECT_NOTE]
 
+    # ---- weekly plan -----------------------------------------------------------
+    def weekly_plan(self) -> dict[str, pl.DayPlan]:
+        return pl.load_plan(self.store.config)[0]
+
+    def items_on(self, day) -> list[Recipe]:
+        """Posts made or scheduled on this IST date, plus drafts written for it."""
+        out = []
+        for r in self.store.recipes():
+            when = sch.parse_dt(r.post_date) if r.status in ("posted", "posting") else \
+                sch.parse_dt(r.scheduled_at) if r.status == "scheduled" else None
+            if when and when.date() == day:
+                out.append(r)
+            elif r.status in WAITING and r.planned_for == day.isoformat():
+                out.append(r)
+        return out
+
+    def next_open_day(self):
+        """The next day (from today) whose plan is a bot format and that has nothing yet."""
+        plan, today = self.weekly_plan(), self.now().date()
+        for i in range(14):
+            d = today + timedelta(days=i)
+            p = plan.get(pl.day_name(d))
+            if p and p.fmt != "reel" and not self.items_on(d):
+                return d, p
+        return None, None
+
+    def recent_openings(self, n: int = 15) -> list[str]:
+        posted = sorted((r for r in self.store.recipes() if r.status == "posted" and r.post_date),
+                        key=lambda r: r.post_date)[-n:]
+        out = []
+        for r in posted:
+            for cap in (r.ig_caption, r.fb_caption):
+                first = next((ln.strip() for ln in (cap or "").splitlines() if ln.strip()), "")
+                if first:
+                    out.append(first[:120])
+        return out
+
     def create_draft(self, recipe: Recipe | None = None) -> Recipe:
-        """Write captions + an image prompt for the next queued dish (or a Gemini idea) and send them."""
+        """Write captions + an image prompt for the next queued dish (or a Gemini idea) and send them.
+        The draft is for the next open non-Reel day of the weekly plan, in that day's format."""
         self.require("drafts")
         queued = self.store.by_status("queued")
         recipe = recipe or (queued[0] if queued else None)
         if not self.usage.has("gemini"):
             self.usage.consume("gemini")  # sends the (throttled) alert and raises QuotaReached
+        day, plan = self.next_open_day()
+        fmt = (recipe.format if recipe and recipe.format in pl.FORMATS and recipe.format != "reel" else None) \
+            or (plan.fmt if plan else "photo")
+        avoid = self.recent_openings()
         if recipe is None:  # Gemini picks the dish and writes the post in one call
             dishes = [r.recipe_name for r in self.store.recipes() if r.recipe_name and r.notes != DIRECT_NOTE]
-            content = self.gemini.draft_new(dishes)
+            content = self.gemini.draft_new(dishes, fmt=fmt, pillar=plan.pillar if plan else "", avoid=avoid)
             recipe = self.store.add(content.recipe_name, content.malayalam_name, content.notes)
             log.info("Queue was empty; Gemini picked %s", recipe.label)
         else:
             try:
-                content = self.gemini.draft(recipe)
+                content = self.gemini.draft(recipe, fmt=fmt, avoid=avoid)
             except Exception as exc:
                 self.store.update(recipe, error=f"draft: {redact(exc)}"[:400])
                 raise
         self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
                           image_prompt=content.image_prompt, image_url="", status="drafted", error="",
-                          post_date="")
+                          post_date="", format=fmt, pillar=recipe.pillar or (plan.pillar if plan else ""),
+                          planned_for=day.isoformat() if day else "")
         self.send_draft(recipe)
         return recipe
+
+    def log_by_hand(self, fmt: str, dish: str) -> Recipe:
+        """/did: a post you made yourself (e.g. a Reel), so the week view and the repeat check know it."""
+        now = self.now()
+        plan = self.weekly_plan().get(pl.day_name(now.date()))
+        r = self.store.add(dish, notes=HAND_NOTE, status="posted")
+        self.store.update(r, post_date=sch.fmt_dt(now), format=fmt, media_source="own",
+                          pillar=plan.pillar if plan and plan.fmt == fmt else "")
+        return r
+
+    def week_view(self, offset_weeks: int = 0) -> str:
+        today = self.now().date()
+        start = pl.week_start(today) + timedelta(weeks=offset_weeks)
+        plan, problems = pl.load_plan(self.store.config)
+        lines = [f"📅 Week of {start:%d %b}"]
+        done = 0
+        for i in range(7):
+            d = start + timedelta(days=i)
+            p = plan.get(pl.day_name(d))
+            head = f"\n{pl.day_name(d)} {d:%d}: {p.label if p else 'not in the plan'}"
+            items = self.items_on(d)
+            if items:
+                done += any(r.status in ("posted", "posting") for r in items)
+                for r in items:
+                    if r.status in ("posted", "posting"):
+                        mark = "✅"
+                        what = f"{r.recipe_name} ({pl.FORMATS.get(r.format, 'post')}"
+                        what += ", by hand)" if r.notes == HAND_NOTE else ")"
+                    elif r.status == "scheduled":
+                        mark, what = "🗓", f"#{r.id} {r.recipe_name} at {sch.parse_dt(r.scheduled_at):%H:%M}"
+                    else:
+                        mark, what = "📝", f"#{r.id} {r.recipe_name}: draft waiting for a photo"
+                    head += f"\n   {mark} {what}"
+            elif d < today:
+                head += "\n   ❌ nothing posted"
+            elif p and p.fmt == "reel":
+                head += "\n   ⬜ make it by hand, then /did reel <dish>"
+            else:
+                head += "\n   ⬜ open: /new drafts for it"
+            lines.append(head)
+        lines.append(f"\nDays with a post: {done} of 7")
+        if problems:
+            lines.append("⚠️ weekly_plan in the Config tab has parts I couldn't read: " + ", ".join(problems))
+        return "\n".join(lines)
 
     def send_draft(self, recipe: Recipe) -> None:
         """Three messages: Instagram caption, Facebook caption (with buttons), then the bare image prompt.
         Replying to any of them with a photo posts it."""
+        target = ""
+        if recipe.planned_for:
+            d = sch.parse_dt(recipe.planned_for + " 00:00")
+            target = f"\n🗓 For {d:%a %d %b}: {pl.FORMATS.get(recipe.format, recipe.format)}" + \
+                (f" · {recipe.pillar}" if recipe.pillar else "")
         ids = [
-            self.tg.send(f"📝 {recipe.label}\n\n📸 Instagram:\n\n{recipe.ig_caption}"),
+            self.tg.send(f"📝 {recipe.label}{target}\n\n📸 Instagram:\n\n{recipe.ig_caption}"),
             self.tg.send(f"📘 Facebook #{recipe.id}:\n\n{recipe.fb_caption}", buttons=draft_buttons(recipe.id)),
             self.tg.send(self.image_prompt(recipe), plain=True),
         ]
@@ -195,7 +289,7 @@ class App:
         self.require("drafts")
         if not self.usage.has("gemini"):
             self.usage.consume("gemini")  # alerts and raises QuotaReached
-        content = self.gemini.draft(recipe)
+        content = self.gemini.draft(recipe, fmt=recipe.format or "photo", avoid=self.recent_openings())
         self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
                           image_prompt=content.image_prompt)
         self.send_draft(recipe)
@@ -220,9 +314,10 @@ class App:
             self.require("drafts")
             if not self.usage.has("gemini"):
                 self.usage.consume("gemini")
-            content = self.gemini.draft(recipe)
+            content = self.gemini.draft(recipe, fmt=recipe.format or "photo", avoid=self.recent_openings())
             self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
-                              image_prompt=content.image_prompt, status="drafted")
+                              image_prompt=content.image_prompt, status="drafted",
+                              format=recipe.format or "photo")
             url = self.store_photo(recipe, photo)
             self.tg.send_photo(url, f"📝 {recipe.label}: captions below. Tap 📤 Post now when they look good.")
             ids = [self.tg.send(f"📸 Instagram #{recipe.id}:\n\n{recipe.ig_caption}"),
@@ -294,6 +389,10 @@ class App:
                           post_date=sch.fmt_dt(at) if posted_any else r.post_date)
         if first_post and posted_any:
             self.record_post(at)
+            if not r.pillar:
+                p = self.weekly_plan().get(pl.day_name(at.date()))
+                if p and p.fmt == (r.format or "photo"):
+                    self.store.update(r, pillar=p.pillar)
         lines = [f"{'🎉 Posted' if posted_any else '❌ Failed to post'} {r.label}"]
         if r.ig_post_url:
             lines.append(f"📸 Instagram: {r.ig_post_url}")
