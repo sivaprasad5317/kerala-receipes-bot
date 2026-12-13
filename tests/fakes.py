@@ -126,11 +126,16 @@ class FakeMeta:
         self.ig_quota = (0, 50)
         self.fb_posts: list[str] = []
         self.ig_posts: list[str] = []
+        self.last_fb_id = self.last_ig_id = ""
+        self.fb_stats: dict[str, dict] = {}
+        self.ig_stats: dict[str, dict] = {}
+        self.stats_fail = None
 
     def post_facebook(self, url, msg):
         if self.fb_fail:
             raise RuntimeError(self.fb_fail)
         self.fb_posts.append(url)
+        self.last_fb_id = f"111_{len(self.fb_posts)}"
         return f"https://facebook.com/p/{len(self.fb_posts)}"
 
     def ig_quota_ok(self):
@@ -142,7 +147,16 @@ class FakeMeta:
         if self.ig_fail:
             raise RuntimeError(self.ig_fail)
         self.ig_posts.append(url)
+        self.last_ig_id = f"ig{len(self.ig_posts)}"
         return f"https://instagram.com/p/{len(self.ig_posts)}"
+
+    def fb_post_stats(self, post_id):
+        if self.stats_fail:
+            raise RuntimeError(self.stats_fail)
+        return {"views": 0, "viewers": 0, "reactions": 0, "comments": 0, "shares": 0, **self.fb_stats.get(post_id, {})}
+
+    def ig_media_stats(self, media_id):
+        return {"views": 0, "reach": 0, "saves": 0, "shares": 0, "interactions": 0, **self.ig_stats.get(media_id, {})}
 
 
 def make_app(now: datetime, settings: Settings | None = None, dry_run=False):

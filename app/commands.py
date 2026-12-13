@@ -32,6 +32,7 @@ for the next posting time and post it then.
 /week: this week's plan (format and pillar per day) and what's done · /week next
 /did <format> <dish>: log a post you made yourself today, like /did reel Mutta Roast
   (formats: reel, photo, recipe_card, text). Reels are made by hand, so log them here.
+/stats: this week and last week against the plan's targets, AI images vs own photos
 /queue: drafts waiting for a photo, scheduled posts, saved ideas
 /prompt <id>: send a draft's image prompt again
 /post <id>: post now (if today has room) or retry a post that failed
@@ -203,6 +204,9 @@ class CommandRouter:
 
     def cmd_week(self, rest: str) -> str:
         return self.app.week_view(1 if rest.strip().lower() in ("next", "+1") else 0)
+
+    def cmd_stats(self, rest: str) -> str:
+        return self.app.stats_report()
 
     def cmd_did(self, rest: str) -> str:
         m = re.match(r"^(\w+)\s+(.+)$", rest.strip(), re.S)
