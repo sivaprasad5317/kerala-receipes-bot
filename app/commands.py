@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024  # Telegram Bot API: bots can download files up to 20 MB
+REEL_MIN_S, REEL_MAX_S = 3, 90         # Facebook Reels API limits
+PLAN_REEL_S = (15, 45)                 # the content plan's Reel length
+
 HELP = """🍛 Kerala Recipes bot
 
 /new: draft the next dish (/new 3 for three)
@@ -31,7 +35,10 @@ for the next posting time and post it then.
 
 /week: this week's plan (format and pillar per day) and what's done · /week next
 /did <format> <dish>: log a post you made yourself today, like /did reel Mutta Roast
-  (formats: reel, photo, recipe_card, text). Reels are made by hand, so log them here.
+  (formats: reel, photo, recipe_card, text), so the week view and repeat check know about it.
+🎬 Reels: send your vertical video (under 20 MB, 3-90 s; the plan says 20-30 s) with the dish name
+  as caption, or as a reply to a draft. I write Reel captions, you tap 📤 Post now.
+  /direct <caption> works with a video too.
 /stats: this week and last week against the plan's targets, AI images vs own photos
 /queue: drafts waiting for a photo, scheduled posts, saved ideas
 /prompt <id>: send a draft's image prompt again
@@ -86,6 +93,9 @@ class CommandRouter:
             return
         if self._photo_file_id(message):
             self.on_photo(message)
+            return
+        if self._video(message):
+            self.on_video(message)
             return
         text = (message.get("text") or "").strip()
         m = re.match(r"^/(\w+)(?:!)?(?:@\w+)?\s*(.*)$", text, re.S) or \
@@ -312,6 +322,49 @@ class CommandRouter:
             return doc["file_id"]  # sent as a file: full quality
         return None
 
+    @staticmethod
+    def _video(message: dict) -> dict | None:
+        """{file_id, duration, size, width, height} for a video sent as video or as a file."""
+        v = message.get("video")
+        if not v:
+            doc = message.get("document") or {}
+            if not str(doc.get("mime_type", "")).startswith("video/"):
+                return None
+            v = doc
+        return {"file_id": v["file_id"], "duration": v.get("duration"), "size": v.get("file_size") or 0,
+                "width": v.get("width"), "height": v.get("height")}
+
+    def _video_problem(self, v: dict) -> tuple[str | None, str]:
+        """(blocking problem, warning)."""
+        if v["size"] > TG_DOWNLOAD_LIMIT:
+            return (f"🎬 This video is {v['size'] / 1024 / 1024:.0f} MB. Telegram only lets bots download up to "
+                    "20 MB: export it at 720p (or send it as a normal video so Telegram compresses it) and "
+                    "send it again."), ""
+        d = v["duration"]
+        if d is not None and not REEL_MIN_S <= d <= REEL_MAX_S:
+            return f"🎬 This video is {d} s. Facebook Reels must be {REEL_MIN_S}-{REEL_MAX_S} s.", ""
+        warn = []
+        if d is not None and not PLAN_REEL_S[0] <= d <= PLAN_REEL_S[1]:
+            warn.append(f"it's {d} s (the plan says 20-30 s while watch time is under 8 s)")
+        if v["width"] and v["height"] and v["width"] >= v["height"]:
+            warn.append("it isn't vertical (Reels should be 9:16)")
+        return None, ("⚠️ Heads-up: " + " and ".join(warn) + ".") if warn else ""
+
+    def on_video(self, message: dict) -> None:
+        v = self._video(message)
+        problem, warn = self._video_problem(v)
+        if problem:
+            self.tg.send(problem)
+            return
+        r, err = self._photo_target(message)
+        if not r:
+            self.tg.send(err.replace("📷", "🎬").replace("photo", "video"))
+            return
+        if warn:
+            self.tg.send(warn)
+        self.tg.send(f"🎬 Got it. Writing Reel captions for {r.label}…")
+        self.app.video_for(r, v["file_id"])
+
     def _photo_target(self, message: dict) -> tuple[Recipe | None, str]:
         """Which recipe a photo is for: caption number or dish name, the draft message it replies to,
         or the only draft waiting for a photo."""
@@ -363,7 +416,13 @@ class CommandRouter:
     def on_direct(self, message: dict, caption: str, force: bool = False) -> None:
         """Photo with caption "/direct <text>", or "/direct <text>" as a reply to a photo."""
         file_id = self._photo_file_id(message) or self._photo_file_id(message.get("reply_to_message") or {})
-        if not file_id:
+        video = self._video(message) or self._video(message.get("reply_to_message") or {})
+        if not file_id and video:
+            problem, warn = self._video_problem(video)
+            if problem:
+                self.tg.send(problem)
+                return
+        if not file_id and not video:
             self.tg.send("📷 /direct needs a photo: send the photo with the caption /direct your caption, "
                          "or reply to a photo with /direct your caption.")
             return
@@ -387,6 +446,10 @@ class CommandRouter:
                 self.tg.send("🔤 The plan says English captions only, and this one is mostly Malayalam, "
                              "so I didn't post it. To post it anyway: /direct! instead of /direct")
                 return
+        if not file_id:
+            self.tg.send("📤 Got it: your Reel with your caption…")
+            self.app.direct_video(video["file_id"], caption)
+            return
         self.tg.send("📤 Got it: your photo with your caption…")
         self.app.direct_post(self.tg.download_file(file_id), caption)
 

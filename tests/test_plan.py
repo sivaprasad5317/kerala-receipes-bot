@@ -63,7 +63,7 @@ def test_did_logs_a_hand_made_reel_and_week_shows_it():
     week = app.tg.sent[-1][0]
     assert "Mon 14: Reel · Breakfast\n   ✅ Mutta Roast (Reel, by hand)" in week
     assert "Tue 15: Photo + question · Food culture\n   ❌ nothing posted" in week
-    assert "Wed 16: Reel · Kerala food abroad\n   ⬜ make it by hand, then /did reel <dish>" in week
+    assert "Wed 16: Reel · Kerala food abroad\n   ⬜ send me the video, or /did reel <dish> if you posted it yourself" in week
     assert "Thu 17: Recipe card · Festival special\n   ⬜ open" in week and "Days with a post: 1 of 7" in week
 
 

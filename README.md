@@ -88,7 +88,8 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/unschedule 12` | Keep a scheduled post as a draft instead |
 | `/week` · `/week next` | The weekly plan (format + pillar per day) with what's posted ✅, scheduled 🗓, drafted 📝 or missing ❌ |
 | `/stats` | This week and last week against the 30-day plan's targets (avg Facebook views per post, interactions per 100 views), Instagram views and saves + shares, and 🤖 AI images vs 📷 own photos over the last 30 days |
-| `/did reel Mutta Roast` | Log a post you made yourself today (formats `reel`, `photo`, `recipe_card`, `text`). Reels are made by hand, so log them here: the week view and the 30-day repeat check then know about them |
+| 🎬 video with caption `Mutta Roast` (or as a reply to a draft) | Gemini writes Reel captions, you tap 📤 Post now, and it goes out as a Facebook Reel and an Instagram Reel (same daily limit, posting hours and repeat check). `/direct your caption…` works with a video too |
+| `/did reel Mutta Roast` | Log a post you made yourself in the apps today (formats `reel`, `photo`, `recipe_card`, `text`), so the week view and the 30-day repeat check know about it |
 | 🤖 AI image · 📷 My own photo | Buttons under every "Posted" message: tag the image so results can be compared later |
 | `/editig 12 new caption…` | Replace the Instagram caption before you send the photo (max 2,200 chars, 5 hashtags) |
 | `/editfb 12 new caption…` | Replace the Facebook caption |
@@ -114,6 +115,14 @@ caption follows its format: a question for photo days, ingredients and steps for
 and a question for story posts. Captions never reuse the opening line of the last 15 posts, never use stock
 lines ("There is something very comforting…", "let me know in the comments"), and must be mostly English
 (`/direct!` overrides that for your own caption).
+
+**Reels:** send the video as a normal Telegram video (Telegram compresses it) or as a file, under
+**20 MB** (the most a Telegram bot may download) and **3-90 seconds** (Facebook's Reels limit). The plan
+says 20-30 seconds, vertical 9:16; the bot warns about anything else. The video is never stored on GitHub:
+at posting time the bot downloads it from Telegram and uploads it straight to Facebook (`/video_reels`) and
+Instagram (resumable upload, shared to the feed). `/stats` shows Facebook Reels' average watch time against
+the plan's target (6 s, 7 s, then 8 s) and follows per 1,000 plays. AI/own buttons aren't shown for
+Reels (they're your own videos).
 
 **Captions:** written in plain, warm English and kept within Instagram's rules: a hook under ~110
 characters (Instagram cuts the caption at about 125 with "… more"), 2–4 short lines, a call to action,
@@ -330,6 +339,7 @@ scheduled post is due. Without it, a scheduled post goes out with the first mess
 image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt, scheduled_at, media_source, format, pillar, planned_for`
 (`media_source` is `ai` or `own`, from the buttons under each "Posted" message.) Plus `format`, `pillar`
 and `planned_for` (the plan day a draft was written for). Rows logged with `/did` have notes `by hand`.
+Reels: `media_type` (`reel`), `video_file_id`, `fb_avg_watch_s`, `fb_follows`.
 Results: `fb_post_id`, `ig_media_id`, then `fb_views, fb_reactions, fb_comments, fb_shares, ig_views, ig_reach,
 ig_interactions, ig_saves, ig_shares, stats_at`. Posts from the last 10 days are re-read at most every
 12 hours (on any run) and every time you send `/stats`. Facebook views use `post_media_view` (Meta retired

@@ -241,7 +241,7 @@ class App:
             elif d < today:
                 head += "\n   ❌ nothing posted"
             elif p and p.fmt == "reel":
-                head += "\n   ⬜ make it by hand, then /did reel <dish>"
+                head += "\n   ⬜ send me the video, or /did reel <dish> if you posted it yourself"
             else:
                 head += "\n   ⬜ open: /new drafts for it"
             lines.append(head)
@@ -336,6 +336,36 @@ class App:
         if reply:
             self.tg.send(reply)
 
+    def video_for(self, recipe: Recipe, file_id: str) -> None:
+        """Your Reel for a dish: Gemini writes Reel captions, you check them, then 📤 Post now."""
+        if recipe.status in ("posted", "posting") or recipe.ig_post_url or recipe.fb_post_url:
+            self.tg.send(f"{recipe.label} is already posted, so I didn't use this video.")
+            return
+        self.require("drafts")
+        if not self.usage.has("gemini"):
+            self.usage.consume("gemini")
+        content = self.gemini.draft(recipe, fmt="reel", avoid=self.recent_openings())
+        self.store.update(recipe, ig_caption=content.instagram_caption, fb_caption=content.facebook_caption,
+                          image_prompt="", image_url="", status="drafted", format="reel", media_type="reel",
+                          video_file_id=file_id, media_source="own")
+        ids = [self.tg.send(f"🎬 {recipe.label} as a Reel: captions below. Tap 📤 Post now when they look good.\n\n"
+                            f"📸 Instagram:\n\n{recipe.ig_caption}"),
+               self.tg.send(f"📘 Facebook #{recipe.id}:\n\n{recipe.fb_caption}",
+                            buttons=draft_buttons(recipe.id, post=True))]
+        self.remember_messages(recipe, ids)
+
+    def direct_video(self, file_id: str, caption: str) -> Recipe:
+        """/direct with a video: your Reel with exactly your caption."""
+        first = caption.strip().splitlines()[0]
+        name = (first[:57] + "…") if len(first) > 60 else first
+        recipe = self.store.add(name, notes=DIRECT_NOTE)
+        self.store.update(recipe, ig_caption=caption, fb_caption=caption, status="drafted", format="reel",
+                          media_type="reel", video_file_id=file_id, media_source="own")
+        reply = self.post_or_hold(recipe, force=True)
+        if reply:
+            self.tg.send(reply)
+        return recipe
+
     def direct_post(self, photo: bytes, caption: str) -> Recipe:
         """/direct: post your photo with your own caption on both platforms right away. No Gemini.
         Saved as a Sheet row (notes "direct post") so links, retries and the safety cap work as usual."""
@@ -354,13 +384,14 @@ class App:
         """Post to both platforms. Idempotent: a platform with a saved link is never posted again."""
         if r.ig_post_url and r.fb_post_url:
             return f"{r.label} is already posted on both."
-        if not (r.image_url and r.ig_caption and r.fb_caption):
+        is_reel = r.media_type == "reel" and bool(r.video_file_id)
+        if not ((r.image_url or is_reel) and r.ig_caption and r.fb_caption):
             msg = f"{r.label} has no photo yet. Reply to its draft with your image."
             self.tg.send(msg)
             return msg
         if self.dry_run:
-            log.info("[dry-run] would post %s with image %s", r.label, r.image_url)
-            msg = f"Would post {r.label} to Facebook + Instagram now. Nothing was posted."
+            log.info("[dry-run] would post %s with %s", r.label, "video" if is_reel else r.image_url)
+            msg = f"Would post {r.label} to Facebook + Instagram{' as a Reel' if is_reel else ''} now. Nothing was posted."
             if self.test_mode:
                 msg += f"\nTo post it for real: /test off, then /post {r.id}"
             self.tg.send(msg)
@@ -369,18 +400,30 @@ class App:
         first_post = not (r.ig_post_url or r.fb_post_url)
         self.store.update(r, status="posting")
         errors = []
+        video = None
+        if is_reel:
+            try:
+                video = self.tg.download_file(r.video_file_id)
+            except Exception as exc:
+                error = f"Could not download your video from Telegram: {redact(exc)}"
+                self.store.update(r, status="failed", error=error[:500])
+                msg = f"❌ Failed to post {r.label}\n⚠️ {error}\nSend the video again (under 20 MB)."
+                self.tg.send(msg)
+                return msg
         if not r.fb_post_url:
             try:
-                self.store.update(r, fb_post_url=self.meta.post_facebook(r.image_url, r.fb_caption),
-                                  fb_post_id=getattr(self.meta, "last_fb_id", "") or "")
+                url = self.meta.post_facebook_reel(video, r.fb_caption) if is_reel else \
+                    self.meta.post_facebook(r.image_url, r.fb_caption)
+                self.store.update(r, fb_post_url=url, fb_post_id=getattr(self.meta, "last_fb_id", "") or "")
             except Exception as exc:
                 errors.append(f"Facebook: {redact(exc)}")
         if not r.ig_post_url:
             try:
                 ok, info = self.meta.ig_quota_ok()
                 if ok:
-                    self.store.update(r, ig_post_url=self.meta.post_instagram(r.image_url, r.ig_caption),
-                                      ig_media_id=getattr(self.meta, "last_ig_id", "") or "")
+                    url = self.meta.post_instagram_reel(video, r.ig_caption) if is_reel else \
+                        self.meta.post_instagram(r.image_url, r.ig_caption)
+                    self.store.update(r, ig_post_url=url, ig_media_id=getattr(self.meta, "last_ig_id", "") or "")
                 else:
                     errors.append(f"Instagram skipped: {info}")
             except Exception as exc:
@@ -395,7 +438,7 @@ class App:
                 p = self.weekly_plan().get(pl.day_name(at.date()))
                 if p and p.fmt == (r.format or "photo"):
                     self.store.update(r, pillar=p.pillar)
-        lines = [f"{'🎉 Posted' if posted_any else '❌ Failed to post'} {r.label}"]
+        lines = [f"{'🎉 Posted' if posted_any else '❌ Failed to post'} {r.label}{' (Reel)' if is_reel else ''}"]
         if r.ig_post_url:
             lines.append(f"📸 Instagram: {r.ig_post_url}")
         if r.fb_post_url:
@@ -404,7 +447,8 @@ class App:
             lines.append("⚠️ " + "\n⚠️ ".join(errors))
             lines.append(f"Fix it, then send /post {r.id} to retry only the missing platform.")
         msg = "\n".join(lines)
-        self.tg.send(msg, buttons=source_buttons(r.id) if posted_any and not r.media_source else None)
+        ask = posted_any and not r.media_source and not is_reel
+        self.tg.send(msg, buttons=source_buttons(r.id) if ask else None)
         return msg
 
     # ---- guardrails: daily cap, spacing, posting hours, dish repeats ----------
@@ -546,7 +590,11 @@ class App:
             changes: dict[str, object] = {}
             if r.fb_post_id:
                 try:
-                    st = self.meta.fb_post_stats(r.fb_post_id)
+                    if r.media_type == "reel":
+                        st = self.meta.fb_reel_stats(r.fb_post_id)
+                        changes.update(fb_avg_watch_s=round(st["avg_watch_ms"] / 1000, 1), fb_follows=st["follows"])
+                    else:
+                        st = self.meta.fb_post_stats(r.fb_post_id)
                     changes.update(fb_views=st["views"], fb_reactions=st["reactions"],
                                    fb_comments=st["comments"], fb_shares=st["shares"])
                 except Exception as exc:
@@ -585,7 +633,7 @@ class App:
             rows = [r for r in posted if pl.week_start(sch.parse_dt(r.post_date).date()) == start]
             measured = [r for r in rows if r.stats_at]
             by_hand = sum(r.notes == HAND_NOTE for r in rows)
-            target_views, target_per100 = pl.target_for(start)
+            target_views, target_per100, target_watch = pl.target_for(start)
             head = f"{label} ({start:%d %b}): {len(rows)} posts"
             if by_hand:
                 head += f" ({by_hand} by hand, not measured)"
@@ -601,6 +649,17 @@ class App:
                 line = f"   {per100:.2f} interactions per 100 views"
                 if target_per100:
                     line += f" (target {target_per100}+) {'✅' if per100 >= target_per100 else '⬜'}"
+                out.append(line)
+            reels = [r for r in measured if r.media_type == "reel" and r.fb_avg_watch_s]
+            if reels:
+                watch = sum(float(r.fb_avg_watch_s) for r in reels) / len(reels)
+                line = f"   Reels ({len(reels)}): avg {watch:.1f} s watched"
+                if target_watch:
+                    line += f" (target {target_watch}+ s) {'✅' if watch >= target_watch else '⬜'}"
+                reel_views = sum(num(r.fb_views) for r in reels)
+                if reel_views:
+                    follows = sum(num(r.fb_follows) for r in reels) / reel_views * 1000
+                    line += f" · {follows:.1f} follows per 1,000 plays (goal {pl.FOLLOWS_PER_1000_TARGET}+)"
                 out.append(line)
             ig = [r for r in measured if r.ig_media_id]
             if ig:
