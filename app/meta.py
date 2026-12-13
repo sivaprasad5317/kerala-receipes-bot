@@ -31,6 +31,8 @@ class Meta:
         self.session = session or requests.Session()
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
+        self.last_fb_id = ""  # ids of the last post, saved so results can be read back later
+        self.last_ig_id = ""
 
     def _req(self, method: str, path: str, retry_post: bool = True, **params) -> dict:
         params["access_token"] = self.token
@@ -70,6 +72,7 @@ class Meta:
         body = self._req("POST", f"{self.page_id}/photos", retry_post=False,
                          url=image_url, message=message, published="true")
         post_id = body.get("post_id") or f"{self.page_id}_{body.get('id')}"
+        self.last_fb_id = post_id
         try:
             return self._req("GET", post_id, fields="permalink_url").get("permalink_url") \
                 or f"https://www.facebook.com/{post_id}"
@@ -120,8 +123,44 @@ class Meta:
             http.sleep(self.poll_interval)
         media_id = self._req("POST", f"{self.ig_user_id}/media_publish", retry_post=False,
                              creation_id=container)["id"]
+        self.last_ig_id = media_id
         try:
             return self._req("GET", media_id, fields="permalink").get("permalink") or \
                 f"https://www.instagram.com/ (media id {media_id})"
         except MetaError:
             return f"https://www.instagram.com/ (media id {media_id})"
+
+    # ---- results ------------------------------------------------------------
+    # Metric names checked against Meta's docs on 13 Dec 2026: post_impressions* were replaced by
+    # post_media_view (Nov 2025); Instagram "impressions" is gone for new media, "views" replaces it.
+    FB_METRICS = "post_media_view,post_total_media_view_unique"
+    IG_METRICS = "views,reach,saved,shares,total_interactions"
+
+    @staticmethod
+    def _insight_values(body: dict) -> dict[str, int]:
+        out = {}
+        for item in body.get("data", []):
+            values = item.get("values") or [{}]
+            v = values[-1].get("value", item.get("total_value", {}).get("value"))
+            if isinstance(v, (int, float)):
+                out[item.get("name", "")] = int(v)
+        return out
+
+    def fb_post_stats(self, post_id: str) -> dict[str, int]:
+        """Views (needs read_insights), plus reactions, comments and shares (pages_read_engagement)."""
+        out: dict[str, int] = {}
+        body = self._req("GET", post_id, fields="reactions.summary(total_count).limit(0),"
+                                                "comments.summary(total_count).limit(0),shares")
+        out["reactions"] = int(((body.get("reactions") or {}).get("summary") or {}).get("total_count", 0))
+        out["comments"] = int(((body.get("comments") or {}).get("summary") or {}).get("total_count", 0))
+        out["shares"] = int((body.get("shares") or {}).get("count", 0))
+        ins = self._insight_values(self._req("GET", f"{post_id}/insights", metric=self.FB_METRICS))
+        out["views"] = ins.get("post_media_view", 0)
+        out["viewers"] = ins.get("post_total_media_view_unique", 0)
+        return out
+
+    def ig_media_stats(self, media_id: str) -> dict[str, int]:
+        """Needs instagram_manage_insights on the token."""
+        ins = self._insight_values(self._req("GET", f"{media_id}/insights", metric=self.IG_METRICS))
+        return {"views": ins.get("views", 0), "reach": ins.get("reach", 0), "saves": ins.get("saved", 0),
+                "shares": ins.get("shares", 0), "interactions": ins.get("total_interactions", 0)}

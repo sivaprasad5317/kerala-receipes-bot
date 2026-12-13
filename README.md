@@ -87,6 +87,7 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/post! 12` · `/add! Avial` | Same as `/post` / `/add`, but skip the 30-day dish repeat check |
 | `/unschedule 12` | Keep a scheduled post as a draft instead |
 | `/week` · `/week next` | The weekly plan (format + pillar per day) with what's posted ✅, scheduled 🗓, drafted 📝 or missing ❌ |
+| `/stats` | This week and last week against the 30-day plan's targets (avg Facebook views per post, interactions per 100 views), Instagram views and saves + shares, and 🤖 AI images vs 📷 own photos over the last 30 days |
 | `/did reel Mutta Roast` | Log a post you made yourself today (formats `reel`, `photo`, `recipe_card`, `text`). Reels are made by hand, so log them here: the week view and the 30-day repeat check then know about them |
 | 🤖 AI image · 📷 My own photo | Buttons under every "Posted" message: tag the image so results can be compared later |
 | `/editig 12 new caption…` | Replace the Instagram caption before you send the photo (max 2,200 chars, 5 hashtags) |
@@ -171,7 +172,8 @@ your phone browser's **"Desktop site"** option.
    use it on your own Page without App Review.
 4. **Get a user token:** open **Graph API Explorer** (Tools menu) → choose your app → **User Token** → add
    permissions: `pages_show_list`, `pages_manage_posts`, `pages_read_engagement`, `instagram_basic`,
-   `instagram_content_publish` (add `business_management` too if your Page is in a Business portfolio) →
+   `instagram_content_publish`, and for `/stats`: `read_insights`, `instagram_manage_insights`
+   (add `business_management` too if your Page is in a Business portfolio) →
    **Generate Access Token** → approve for your Page and Instagram account.
 5. **Make it long-lived:** open **Access Token Debugger** (Tools menu) → paste the token → **Debug** →
    **Extend Access Token** → copy the new long-lived user token.
@@ -328,6 +330,10 @@ scheduled post is due. Without it, a scheduled post goes out with the first mess
 image_url, ig_post_url, fb_post_url, error, updated_at, image_prompt, scheduled_at, media_source, format, pillar, planned_for`
 (`media_source` is `ai` or `own`, from the buttons under each "Posted" message.) Plus `format`, `pillar`
 and `planned_for` (the plan day a draft was written for). Rows logged with `/did` have notes `by hand`.
+Results: `fb_post_id`, `ig_media_id`, then `fb_views, fb_reactions, fb_comments, fb_shares, ig_views, ig_reach,
+ig_interactions, ig_saves, ig_shares, stats_at`. Posts from the last 10 days are re-read at most every
+12 hours (on any run) and every time you send `/stats`. Facebook views use `post_media_view` (Meta retired
+`post_impressions` in Nov 2025). Posts made before this version have no saved ids, so they aren't measured.
 
 - **Add a recipe from the Sheets app:** type a `recipe_name` (and optionally `malayalam_name`, `notes`)
   on a new row. Leave `id` and `status` blank and the bot fills them in (`queued`).

@@ -113,3 +113,21 @@ def caption_problem(text: str, recent_openings: list[str], which: str) -> str | 
     if start and start in recent_openings:
         return f'{which} starts like a recent post ("{start}…"): open in a different way'
     return None
+
+
+# ---- weekly targets (30-day plan, 14 Dec 2026 to 10 Jan 2027) --------------------
+# (week starting Monday, avg Facebook views per post, interactions per 100 views or None)
+WEEK_TARGETS = [
+    (date(2026, 12, 14), 150, None),
+    (date(2026, 12, 21), 200, 1.0),
+    (date(2026, 12, 28), 250, None),
+    (date(2027, 1, 4), 300, 1.5),
+]
+
+
+def target_for(week: date) -> tuple[int, float | None]:
+    views, per100 = WEEK_TARGETS[0][1], None
+    for start, v, p in WEEK_TARGETS:
+        if week >= start:
+            views, per100 = v, p if p is not None else per100
+    return views, per100

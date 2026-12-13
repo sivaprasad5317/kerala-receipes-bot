@@ -371,14 +371,16 @@ class App:
         errors = []
         if not r.fb_post_url:
             try:
-                self.store.update(r, fb_post_url=self.meta.post_facebook(r.image_url, r.fb_caption))
+                self.store.update(r, fb_post_url=self.meta.post_facebook(r.image_url, r.fb_caption),
+                                  fb_post_id=getattr(self.meta, "last_fb_id", "") or "")
             except Exception as exc:
                 errors.append(f"Facebook: {redact(exc)}")
         if not r.ig_post_url:
             try:
                 ok, info = self.meta.ig_quota_ok()
                 if ok:
-                    self.store.update(r, ig_post_url=self.meta.post_instagram(r.image_url, r.ig_caption))
+                    self.store.update(r, ig_post_url=self.meta.post_instagram(r.image_url, r.ig_caption),
+                                      ig_media_id=getattr(self.meta, "last_ig_id", "") or "")
                 else:
                     errors.append(f"Instagram skipped: {info}")
             except Exception as exc:
@@ -524,6 +526,108 @@ class App:
         self.store.update(r, media_source=source)
         return f"🏷 {r.label} tagged as {'AI image' if source == 'ai' else 'your own photo'}."
 
+    # ---- results read-back ----------------------------------------------------
+    STATS_EVERY = timedelta(hours=12)
+    STATS_DAYS = 10  # posts younger than this are refreshed
+
+    def refresh_stats(self, force: bool = False) -> list[str]:
+        """Read views and interactions of recent posts from Meta into the Sheet. Returns problems."""
+        now = self.now()
+        last = sch.parse_dt(self.store.config("stats_refreshed_at", ""))
+        if not force and last and now - last < self.STATS_EVERY:
+            return []
+        if self.dry_run or self.s.missing("posting"):
+            return []
+        problems: list[str] = []
+        for r in self.store.by_status("posted"):
+            when = sch.parse_dt(r.post_date)
+            if not when or now - when > timedelta(days=self.STATS_DAYS) or not (r.fb_post_id or r.ig_media_id):
+                continue
+            changes: dict[str, object] = {}
+            if r.fb_post_id:
+                try:
+                    st = self.meta.fb_post_stats(r.fb_post_id)
+                    changes.update(fb_views=st["views"], fb_reactions=st["reactions"],
+                                   fb_comments=st["comments"], fb_shares=st["shares"])
+                except Exception as exc:
+                    problems.append(f"Facebook: {redact(exc)}")
+            if r.ig_media_id:
+                try:
+                    st = self.meta.ig_media_stats(r.ig_media_id)
+                    changes.update(ig_views=st["views"], ig_reach=st["reach"], ig_interactions=st["interactions"],
+                                   ig_saves=st["saves"], ig_shares=st["shares"])
+                except Exception as exc:
+                    problems.append(f"Instagram: {redact(exc)}")
+            if changes:
+                self.store.update(r, stats_at=sch.fmt_dt(now), **changes)
+        self.store.set_config("stats_refreshed_at", sch.fmt_dt(now))
+        problems = list(dict.fromkeys(p[:200] for p in problems))
+        if problems and not force:
+            self.alert("📈 Couldn't read post results: " + "; ".join(problems[:2]) +
+                       ". The Page token may need the read_insights and instagram_manage_insights "
+                       "permissions (README step 5.4).", "stats_problem")
+        return problems
+
+    def stats_report(self) -> str:
+        problems = self.refresh_stats(force=True)
+        today = self.now().date()
+        this_week = pl.week_start(today)
+
+        def num(v: str) -> int:
+            try:
+                return int(float(v))
+            except (TypeError, ValueError):
+                return 0
+
+        posted = [r for r in self.store.recipes() if r.status == "posted" and sch.parse_dt(r.post_date)]
+
+        def week_line(start, label: str) -> str:
+            rows = [r for r in posted if pl.week_start(sch.parse_dt(r.post_date).date()) == start]
+            measured = [r for r in rows if r.stats_at]
+            by_hand = sum(r.notes == HAND_NOTE for r in rows)
+            target_views, target_per100 = pl.target_for(start)
+            head = f"{label} ({start:%d %b}): {len(rows)} posts"
+            if by_hand:
+                head += f" ({by_hand} by hand, not measured)"
+            if not measured:
+                return head + ". No results read yet."
+            views = sum(num(r.fb_views) for r in measured)
+            inter = sum(num(r.fb_reactions) + num(r.fb_comments) + num(r.fb_shares) for r in measured)
+            avg = views / len(measured)
+            out = [head, f"   Facebook: avg {avg:,.0f} views per post (target {target_views}+) "
+                         f"{'✅' if avg >= target_views else '⬜'}"]
+            if views:
+                per100 = inter / views * 100
+                line = f"   {per100:.2f} interactions per 100 views"
+                if target_per100:
+                    line += f" (target {target_per100}+) {'✅' if per100 >= target_per100 else '⬜'}"
+                out.append(line)
+            ig = [r for r in measured if r.ig_media_id]
+            if ig:
+                out.append(f"   Instagram: avg {sum(num(r.ig_views) for r in ig) / len(ig):,.0f} views, "
+                           f"{sum(num(r.ig_saves) + num(r.ig_shares) for r in ig)} saves + shares")
+            return "\n".join(out)
+
+        lines = ["📈 Results (Facebook views; numbers can lag by a day)",
+                 week_line(this_week, "This week"), week_line(this_week - timedelta(weeks=1), "Last week")]
+        cutoff = self.now() - timedelta(days=30)
+        recent = [r for r in posted if sch.parse_dt(r.post_date) >= cutoff and r.stats_at]
+        groups = {"ai": "🤖 AI images", "own": "📷 Own photos"}
+        parts = []
+        for key, label in groups.items():
+            g = [r for r in recent if r.media_source == key]
+            if g:
+                parts.append(f"{label}: {len(g)} posts, avg {sum(num(r.fb_views) for r in g) / len(g):,.0f} views")
+        if parts:
+            lines.append("\nLast 30 days, " + " · ".join(parts))
+        untagged = sum(1 for r in recent if not r.media_source)
+        if untagged:
+            lines.append(f"{untagged} recent posts aren't tagged AI/own yet.")
+        if problems:
+            lines.append("\n⚠️ " + "; ".join(problems[:2]) +
+                         "\nThe Page token may need the read_insights and instagram_manage_insights permissions.")
+        return "\n".join(lines)
+
     def recover_stuck(self) -> None:
         """A run that died mid-post leaves status 'posting'. Flag it instead of guessing."""
         for r in self.store.by_status("posting"):
@@ -593,6 +697,7 @@ class App:
         self._step("recovery", self.recover_stuck)
         self._step("telegram", self.handle_updates)
         self._step("scheduled posts", self.publish_due)
+        self._step("results", self.refresh_stats)
         return 1 if self.errors else 0
 
 
