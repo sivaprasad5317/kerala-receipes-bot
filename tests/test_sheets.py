@@ -89,3 +89,33 @@ def test_gspread_client_reads_and_writes_over_http():
     ranges = [d["range"] for d in body["data"]]
     assert any(rg.endswith("F2") for rg in ranges)  # status column, row 2
     assert any(d["values"] == [["drafted"]] for d in body["data"])
+
+
+class GridWorksheet(FakeWorksheet):
+    """Like a real Google Sheet: writes outside the grid fail until columns are added."""
+
+    def __init__(self, rows, col_count):
+        super().__init__(rows)
+        self.col_count = col_count
+
+    def add_cols(self, n):
+        self.col_count += n
+
+    def batch_update(self, data, **kwargs):
+        import re
+        for item in data:
+            letters = re.match(r"[A-Z]+", item["range"]).group(0)
+            col = 0
+            for ch in letters:
+                col = col * 26 + ord(ch) - 64
+            if col + len(item["values"][0]) - 1 > self.col_count:
+                raise RuntimeError(f"Range ({item['range']}) exceeds grid limits")
+        super().batch_update(data, **kwargs)
+
+
+def test_new_columns_grow_a_full_width_sheet():
+    old_headers = RECIPE_HEADERS[:14]  # a sheet made by an older version: exactly 14 columns wide
+    ws = GridWorksheet([old_headers, ["1", "Puttu"] + [""] * 12], col_count=14)
+    store = SheetStore(ws, FakeWorksheet([["key", "value"]]))
+    assert ws.col_count == len(RECIPE_HEADERS)
+    assert store.headers == RECIPE_HEADERS and store.get(1).recipe_name == "Puttu"
