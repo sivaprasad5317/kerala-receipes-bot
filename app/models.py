@@ -18,6 +18,11 @@ RECIPE_HEADERS = [
     "scheduled_at", "media_source",
     # additive (weekly plan): post format and content pillar
     "format", "pillar", "planned_for",
+    # additive (results read-back): post ids and the latest numbers from Meta
+    "fb_post_id", "ig_media_id", "fb_views", "fb_reactions", "fb_comments", "fb_shares",
+    "ig_views", "ig_reach", "ig_interactions", "ig_saves", "ig_shares", "stats_at",
+    # additive (Reels)
+    "media_type", "video_file_id", "fb_avg_watch_s", "fb_follows",
 ]
 
 # \w misses Malayalam vowel signs (combining marks), so include the block explicitly.
@@ -52,6 +57,22 @@ class Recipe:
     format: str = ""        # reel | photo | recipe_card | text (see plan.FORMATS)
     pillar: str = ""
     planned_for: str = ""   # YYYY-MM-DD: the plan day a draft was written for
+    fb_post_id: str = ""
+    ig_media_id: str = ""
+    fb_views: str = ""
+    fb_reactions: str = ""
+    fb_comments: str = ""
+    fb_shares: str = ""
+    ig_views: str = ""
+    ig_reach: str = ""
+    ig_interactions: str = ""
+    ig_saves: str = ""
+    ig_shares: str = ""
+    stats_at: str = ""
+    media_type: str = ""      # "reel" for videos; empty means photo
+    video_file_id: str = ""   # Telegram file id of your video (downloaded again at posting time)
+    fb_avg_watch_s: str = ""
+    fb_follows: str = ""
     row: int = field(default=0, repr=False)  # 1-based sheet row
 
     @property

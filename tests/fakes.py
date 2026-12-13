@@ -126,11 +126,16 @@ class FakeMeta:
         self.ig_quota = (0, 50)
         self.fb_posts: list[str] = []
         self.ig_posts: list[str] = []
+        self.last_fb_id = self.last_ig_id = ""
+        self.fb_stats: dict[str, dict] = {}
+        self.ig_stats: dict[str, dict] = {}
+        self.stats_fail = None
 
     def post_facebook(self, url, msg):
         if self.fb_fail:
             raise RuntimeError(self.fb_fail)
         self.fb_posts.append(url)
+        self.last_fb_id = f"111_{len(self.fb_posts)}"
         return f"https://facebook.com/p/{len(self.fb_posts)}"
 
     def ig_quota_ok(self):
@@ -142,7 +147,32 @@ class FakeMeta:
         if self.ig_fail:
             raise RuntimeError(self.ig_fail)
         self.ig_posts.append(url)
+        self.last_ig_id = f"ig{len(self.ig_posts)}"
         return f"https://instagram.com/p/{len(self.ig_posts)}"
+
+    def post_facebook_reel(self, video, description):
+        if self.fb_fail:
+            raise RuntimeError(self.fb_fail)
+        self.fb_posts.append(f"reel:{len(video)}")
+        self.last_fb_id = f"vid{len(self.fb_posts)}"
+        return f"https://facebook.com/reel/{len(self.fb_posts)}"
+
+    def post_instagram_reel(self, video, caption):
+        self.ig_posts.append(f"reel:{len(video)}")
+        self.last_ig_id = f"ig{len(self.ig_posts)}"
+        return f"https://instagram.com/reel/{len(self.ig_posts)}"
+
+    def fb_reel_stats(self, video_id):
+        return {"views": 0, "reactions": 0, "comments": 0, "shares": 0, "avg_watch_ms": 0, "follows": 0,
+                **self.fb_stats.get(video_id, {})}
+
+    def fb_post_stats(self, post_id):
+        if self.stats_fail:
+            raise RuntimeError(self.stats_fail)
+        return {"views": 0, "viewers": 0, "reactions": 0, "comments": 0, "shares": 0, **self.fb_stats.get(post_id, {})}
+
+    def ig_media_stats(self, media_id):
+        return {"views": 0, "reach": 0, "saves": 0, "shares": 0, "interactions": 0, **self.ig_stats.get(media_id, {})}
 
 
 def make_app(now: datetime, settings: Settings | None = None, dry_run=False):
@@ -173,3 +203,14 @@ def msg(update_id: int, text: str, chat_id: int = 42) -> dict:
 def button(update_id: int, data: str, chat_id: int = 42) -> dict:
     return {"update_id": update_id, "callback_query": {"id": f"cb{update_id}", "data": data,
             "from": {"id": chat_id}, "message": {"message_id": 99, "chat": {"id": chat_id}}}}
+
+
+def video_msg(update_id, caption=None, duration=25, size=8_000_000, width=720, height=1280, reply_to=None):
+    m = {"message_id": update_id, "chat": {"id": 42},
+         "video": {"file_id": f"vid{update_id}", "duration": duration, "file_size": size,
+                   "width": width, "height": height}}
+    if caption is not None:
+        m["caption"] = caption
+    if reply_to is not None:
+        m["reply_to_message"] = {"message_id": reply_to}
+    return {"update_id": update_id, "message": m}
