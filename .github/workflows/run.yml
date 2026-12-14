@@ -61,6 +61,8 @@ jobs:
           PAGE_NAME: ${{ secrets.PAGE_NAME }}
           IG_HANDLE: ${{ secrets.IG_HANDLE }}
           WATERMARK: ${{ secrets.WATERMARK }}
+          LIFEOS_HOOK_URL: ${{ secrets.LIFEOS_HOOK_URL }}
+          LIFEOS_HOOK_SECRET: ${{ secrets.LIFEOS_HOOK_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_BRANCH: ${{ github.ref_name }}
           CMD: ${{ inputs.command || 'run' }}

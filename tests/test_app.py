@@ -191,3 +191,81 @@ def test_model_without_thinking_off_is_remembered_in_the_sheet():
     app.gemini.on_thinking_unsupported()
     app2 = type(app)(app.s, app.store, app.tg, type(app.gemini)(), now_fn=app.now_fn)
     assert app2.gemini.thinking_off is False
+
+
+# ---- Life OS link (optional, one way) --------------------------------------------
+class FakeLifeOS:
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def report(self, platform, post_id, url, title, fmt, at, image_origin=""):
+        self.calls.append((platform, post_id, url, title, fmt, at.isoformat(), image_origin))
+        if self.fail:
+            raise RuntimeError("down")  # the real link never raises; this proves posting doesn't depend on it
+        return True
+
+
+def test_each_new_post_is_reported_to_life_os_once_per_platform():
+    app, _ = make_app(dt(7, 10))
+    app.lifeos = FakeLifeOS()
+    r = drafted_with_photo(app)
+    app.meta.fb_fail = "(#200) permissions error"
+    app.router.handle(msg(1, "/post 1"))
+    assert [c[0] for c in app.lifeos.calls] == ["instagram"]
+    assert app.lifeos.calls[0][1] == "ig1" and app.lifeos.calls[0][3] == "Puttu"
+    app.meta.fb_fail = None
+    app.router.handle(msg(2, "/post 1"))
+    assert [c[0] for c in app.lifeos.calls] == ["instagram", "facebook"]  # IG not reported twice
+    assert app.lifeos.calls[1][1] == "111_1" and app.lifeos.calls[1][5].endswith("+05:30")
+    assert r.status == "posted"
+
+
+def test_dry_run_reports_nothing_to_life_os():
+    app, _ = make_app(dt(7, 10), dry_run=True)
+    app.lifeos = FakeLifeOS()
+    drafted_with_photo(app)
+    app.router.handle(msg(1, "/post 1"))
+    assert app.lifeos.calls == []
+
+
+def test_life_os_link_never_raises_and_maps_formats():
+    from datetime import datetime
+    from app.config import IST
+    from app.lifeos import LifeOSLink
+
+    sent = []
+
+    class Resp:
+        def __init__(self, code):
+            self.status_code = code
+
+    def ok(url, json, timeout, headers):
+        sent.append((url, json, headers))
+        return Resp(200)
+
+    link = LifeOSLink("https://x.workers.dev/hook/publish", "s" * 40, "Kerala Recipes", "Dude With Fork", post=ok)
+    at = datetime(2026, 12, 15, 11, 0, tzinfo=IST)
+    assert link.report("facebook", "1_2", "https://facebook.com/p/1", "Puttu", "recipe_card", at, "ai")
+    url, body, headers = sent[0]
+    assert body == {"brand": "Kerala Recipes", "platform": "facebook", "post_id": "1_2", "title": "Puttu", "format": "photo",
+                    "posted_at": "2026-12-15T11:00:00+05:30", "url": "https://facebook.com/p/1", "image_origin": "ai"}
+    assert headers == {"Authorization": "Bearer " + "s" * 40}
+    assert link.report("instagram", "ig1", "", "Puttu", "reel", at)
+    assert sent[1][1]["brand"] == "Dude With Fork" and sent[1][1]["format"] == "reel" and "url" not in sent[1][1]
+
+    def boom(*a, **k):
+        raise ConnectionError("no route Bearer abc")
+    assert LifeOSLink("https://x", "s" * 40, "A", "B", post=boom).report("facebook", "1", "", "P", "photo", at) is False
+    assert LifeOSLink("https://x", "s" * 40, "A", "B", post=lambda *a, **k: Resp(401)).report("facebook", "1", "", "P", "photo", at) is False
+
+
+def test_life_os_link_is_off_unless_configured():
+    from app.lifeos import LifeOSLink
+    from fakes import full_settings
+    s = full_settings()
+    assert LifeOSLink.from_settings(s) is None
+    s.lifeos_hook_url, s.lifeos_hook_secret = "http://insecure", "x" * 40
+    assert LifeOSLink.from_settings(s) is None
+    s.lifeos_hook_url = "https://lifeos.example.workers.dev/hook/publish"
+    assert LifeOSLink.from_settings(s) is not None

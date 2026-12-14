@@ -85,6 +85,11 @@ class Settings:
     ig_handle: str = ""
     watermark: bool = True
     gemini_daily_limit: int = DEFAULT_GEMINI_DAILY_LIMIT
+    # Optional: tell Life OS about each post (app/lifeos.py). Off unless both URL and secret are set.
+    lifeos_hook_url: str = ""
+    lifeos_hook_secret: str = ""
+    lifeos_fb_brand: str = "Kerala Recipes"
+    lifeos_ig_brand: str = "Dude With Fork"
 
     @classmethod
     def from_env(cls, env_file: str | None = ".env") -> "Settings":
@@ -117,6 +122,10 @@ class Settings:
             ig_handle=handle,
             watermark=_bool(e("WATERMARK"), True),
             gemini_daily_limit=_int(e("GEMINI_DAILY_LIMIT"), DEFAULT_GEMINI_DAILY_LIMIT),
+            lifeos_hook_url=e("LIFEOS_HOOK_URL", "").strip(),
+            lifeos_hook_secret=e("LIFEOS_HOOK_SECRET", "").strip(),
+            lifeos_fb_brand=e("LIFEOS_FB_BRAND", "").strip() or cls.lifeos_fb_brand,
+            lifeos_ig_brand=e("LIFEOS_IG_BRAND", "").strip() or cls.lifeos_ig_brand,
         )
 
     def missing(self, group: str) -> list[str]:
@@ -131,7 +140,7 @@ class Settings:
 
     def __repr__(self) -> str:  # never print secrets
         safe = {"gemini_model", "graph_api_version", "github_repository", "github_branch",
-                "page_name", "ig_handle", "watermark"}
+                "page_name", "ig_handle", "watermark", "lifeos_fb_brand", "lifeos_ig_brand"}
         parts = [f"{f.name}={getattr(self, f.name)!r}" if f.name in safe else f"{f.name}=***"
                  for f in fields(self)]
         return "Settings(" + ", ".join(parts) + ")"
