@@ -375,6 +375,17 @@ Keys from the old scheduled version (`post_slots`, `max_posts_per_day`, `paused`
 
 ---
 
+## 🔗 Optional: Life OS link
+
+After each post, the bot can tell Life OS (your planner) what went out, so that day's slot fills itself and the week's post count is right. Facebook posts go to the **Kerala Recipes** brand and Instagram posts to **Dude With Fork**. They are kept separate.
+
+- It only sends. Life OS never calls the bot, and the bot never reads anything back.
+- If Life OS is down or the secret is wrong, the post still goes out. The run log notes the failure, and nothing is retried.
+- It is off until you add both secrets:
+  1. In Life OS, make a secret (`openssl rand -base64 36`) and set it as the Worker secret `CONTENT_HOOK_SECRET`.
+  2. Here, add these repository Secrets: `LIFEOS_HOOK_URL` = `https://<your Life OS address>/hook/publish` and `LIFEOS_HOOK_SECRET` = the same secret.
+- Dry runs and `/test on` send nothing.
+
 ## 🧯 Troubleshooting
 
 | Problem | Fix |

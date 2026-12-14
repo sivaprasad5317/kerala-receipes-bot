@@ -45,7 +45,7 @@ class ConfigMissing(Exception):
 
 class App:
     def __init__(self, settings: Settings, store, tg, gemini=None, storage=None, meta=None,
-                 now_fn: Callable[[], datetime] | None = None, dry_run: bool = False, inbox=None):
+                 now_fn: Callable[[], datetime] | None = None, dry_run: bool = False, inbox=None, lifeos=None):
         self.s = settings
         self.store = store
         self.tg = tg
@@ -54,6 +54,7 @@ class App:
         self.meta = meta
         self.dry_run = dry_run
         self.inbox = inbox  # KVInbox filled by the instant-reply Worker
+        self.lifeos = lifeos  # optional LifeOSLink: reports each post to Life OS (never blocks posting)
         self.now_fn = now_fn or (lambda: datetime.now(IST))
         self.usage = Usage(store, {"gemini": settings.gemini_daily_limit}, self.alert, self.now_fn)
         if gemini is not None:
@@ -410,6 +411,8 @@ class App:
                 msg = f"❌ Failed to post {r.label}\n⚠️ {error}\nSend the video again (under 20 MB)."
                 self.tg.send(msg)
                 return msg
+        fb_new = not r.fb_post_url
+        ig_new = not r.ig_post_url
         if not r.fb_post_url:
             try:
                 url = self.meta.post_facebook_reel(video, r.fb_caption) if is_reel else \
@@ -432,6 +435,13 @@ class App:
         at = self.now()
         self.store.update(r, status="posted" if posted_any else "failed", error="; ".join(errors)[:500],
                           post_date=sch.fmt_dt(at) if posted_any else r.post_date)
+        if self.lifeos is not None:
+            fmt = "reel" if is_reel else (r.format or "photo")
+            title = r.recipe_name or r.label
+            if fb_new and r.fb_post_url:
+                self.lifeos.report("facebook", r.fb_post_id or r.fb_post_url, r.fb_post_url, title, fmt, at, r.media_source)
+            if ig_new and r.ig_post_url:
+                self.lifeos.report("instagram", r.ig_media_id or r.ig_post_url, r.ig_post_url, title, fmt, at, r.media_source)
         if first_post and posted_any:
             self.record_post(at)
             if not r.pillar:
@@ -779,7 +789,9 @@ def build_app(settings: Settings, dry_run: bool = False) -> App:
     if settings.cf_kv_namespace_id:
         from .inbox import KVInbox
         inbox = KVInbox(settings.cf_account_id, settings.cf_kv_namespace_id, settings.cf_kv_api_token)
-    return App(settings, store, tg, gemini, storage, meta, dry_run=dry_run, inbox=inbox)
+    from .lifeos import LifeOSLink
+    lifeos = None if dry_run else LifeOSLink.from_settings(settings)
+    return App(settings, store, tg, gemini, storage, meta, dry_run=dry_run, inbox=inbox, lifeos=lifeos)
 
 
 def main(argv: list[str] | None = None) -> int:
