@@ -355,25 +355,27 @@ class App:
                             buttons=draft_buttons(recipe.id, post=True))]
         self.remember_messages(recipe, ids)
 
-    def direct_video(self, file_id: str, caption: str, fb_caption: str | None = None) -> Recipe:
+    def direct_video(self, file_id: str, caption: str, fb_caption: str | None = None, only: str = "") -> Recipe:
         """/direct with a video: your Reel with exactly your caption."""
         first = caption.strip().splitlines()[0]
         name = (first[:57] + "…") if len(first) > 60 else first
         recipe = self.store.add(name, notes=DIRECT_NOTE)
-        self.store.update(recipe, ig_caption=caption, fb_caption=fb_caption or caption, status="drafted", format="reel",
+        self.store.update(recipe, ig_caption=caption, fb_caption=fb_caption or caption, status="drafted",
+                          platforms=only, format="reel",
                           media_type="reel", video_file_id=file_id, media_source="own")
         reply = self.post_or_hold(recipe, force=True)
         if reply:
             self.tg.send(reply)
         return recipe
 
-    def direct_post(self, photo: bytes, caption: str, fb_caption: str | None = None) -> Recipe:
+    def direct_post(self, photo: bytes, caption: str, fb_caption: str | None = None, only: str = "") -> Recipe:
         """/direct: post your photo with your own caption on both platforms right away. No Gemini.
         Saved as a Sheet row (notes "direct post") so links, retries and the safety cap work as usual."""
         first = caption.strip().splitlines()[0]
         name = (first[:57] + "…") if len(first) > 60 else first
         recipe = self.store.add(name, notes=DIRECT_NOTE)
-        self.store.update(recipe, ig_caption=caption, fb_caption=fb_caption or caption, status="drafted")
+        self.store.update(recipe, ig_caption=caption, fb_caption=fb_caption or caption, status="drafted",
+                          platforms=only)
         self.store_photo(recipe, photo)
         reply = self.post_or_hold(recipe, force=True)  # the repeat check ran on the caption already
         if reply:
@@ -383,8 +385,8 @@ class App:
     # ---- posting ------------------------------------------------------------
     def post_recipe(self, r: Recipe) -> str:
         """Post to both platforms. Idempotent: a platform with a saved link is never posted again."""
-        if r.ig_post_url and r.fb_post_url:
-            return f"{r.label} is already posted on both."
+        if (r.ig_post_url or not r.wants_ig) and (r.fb_post_url or not r.wants_fb):
+            return f"{r.label} is already posted{' on both' if r.wants_ig and r.wants_fb else ''}."
         is_reel = r.media_type == "reel" and bool(r.video_file_id)
         if not ((r.image_url or is_reel) and r.ig_caption and r.fb_caption):
             msg = f"{r.label} has no photo yet. Reply to its draft with your image."
@@ -392,7 +394,8 @@ class App:
             return msg
         if self.dry_run:
             log.info("[dry-run] would post %s with %s", r.label, "video" if is_reel else r.image_url)
-            msg = f"Would post {r.label} to Facebook + Instagram{' as a Reel' if is_reel else ''} now. Nothing was posted."
+            where = "Facebook + Instagram" if r.wants_ig and r.wants_fb else ("Instagram" if r.wants_ig else "Facebook")
+            msg = f"Would post {r.label} to {where}{' as a Reel' if is_reel else ''} now. Nothing was posted."
             if self.test_mode:
                 msg += f"\nTo post it for real: /test off, then /post {r.id}"
             self.tg.send(msg)
@@ -413,14 +416,14 @@ class App:
                 return msg
         fb_new = not r.fb_post_url
         ig_new = not r.ig_post_url
-        if not r.fb_post_url:
+        if not r.fb_post_url and r.wants_fb:
             try:
                 url = self.meta.post_facebook_reel(video, r.fb_caption) if is_reel else \
                     self.meta.post_facebook(r.image_url, r.fb_caption)
                 self.store.update(r, fb_post_url=url, fb_post_id=getattr(self.meta, "last_fb_id", "") or "")
             except Exception as exc:
                 errors.append(f"Facebook: {redact(exc)}")
-        if not r.ig_post_url:
+        if not r.ig_post_url and r.wants_ig:
             try:
                 ok, info = self.meta.ig_quota_ok()
                 if ok:
@@ -455,7 +458,8 @@ class App:
             lines.append(f"📘 Facebook: {r.fb_post_url}")
         if errors:
             lines.append("⚠️ " + "\n⚠️ ".join(errors))
-            lines.append(f"Fix it, then send /post {r.id} to retry only the missing platform.")
+            lines.append(f"Fix it, then send /post {r.id} to retry "
+                         f"{'only the missing platform' if r.wants_ig and r.wants_fb else 'it'}.")
         msg = "\n".join(lines)
         ask = posted_any and not r.media_source and not is_reel
         self.tg.send(msg, buttons=source_buttons(r.id) if ask else None)

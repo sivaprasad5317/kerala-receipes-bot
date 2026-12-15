@@ -51,6 +51,7 @@ The same dish isn't posted twice within 30 days. To post it anyway: /add! dish o
 /direct <caption>: send as a photo's caption and I post that photo with that caption
   (no Gemini, same caption on Instagram + Facebook). For a long caption, reply to a photo with /direct <caption>.
   Different captions: put IG: and FB: on their own lines after /direct.
+/ig <caption> · /fb <caption>: same as /direct, but Instagram only or Facebook only
 /test on|off: test mode, everything works but nothing is published
 
 After each post, tap 🤖 AI image or 📷 My own photo so we can compare how each does."""
@@ -81,6 +82,7 @@ def split_direct_caption(text: str) -> tuple[str, str, str]:
 
 
 DIRECT_RE = re.compile(r"^/direct(!?)(?:@\w+)?(?:\s+(.*))?$", re.S | re.I)
+ONLY_RE = re.compile(r"^/(ig|fb)(!?)(?:@\w+)?(?:\s+(.*))?$", re.S | re.I)  # /ig, /fb: one platform only
 
 RETIRED = {
     "approve": "No approval step any more: send the photo as a reply to the draft and I post it.",
@@ -116,6 +118,11 @@ class CommandRouter:
         direct = DIRECT_RE.match((message.get("caption") or message.get("text") or "").strip())
         if direct:
             self.on_direct(message, (direct.group(2) or "").strip(), force=bool(direct.group(1)))
+            return
+        only = ONLY_RE.match((message.get("caption") or message.get("text") or "").strip())
+        if only:
+            self.on_direct(message, (only.group(3) or "").strip(), force=bool(only.group(2)),
+                           only=only.group(1).lower())
             return
         if self._photo_file_id(message):
             self.on_photo(message)
@@ -234,6 +241,8 @@ class CommandRouter:
             return err
         if r.status == "posting":
             return f"{r.label} is being posted right now."
+        if (r.ig_post_url or not r.wants_ig) and (r.fb_post_url or not r.wants_fb):
+            return f"{r.label} is already posted. Nothing to retry."
         if not r.image_url or not r.ig_caption:
             return f"{r.label} has no photo yet. Reply to its draft with your image and I'll post it."
         return self.app.post_now(r, force=self.force)
@@ -439,8 +448,10 @@ class CommandRouter:
         self.app.photo_and_post(r, photo)
 
     # ---- /direct: your photo + your caption, posted as is --------------------
-    def on_direct(self, message: dict, caption: str, force: bool = False) -> None:
-        """Photo with caption "/direct <text>", or "/direct <text>" as a reply to a photo."""
+    def on_direct(self, message: dict, caption: str, force: bool = False, only: str = "") -> None:
+        """Photo with caption "/direct <text>", or "/direct <text>" as a reply to a photo.
+        /ig and /fb (only="ig"/"fb") do the same for one platform."""
+        cmd = f"/{only}" if only else "/direct"
         file_id = self._photo_file_id(message) or self._photo_file_id(message.get("reply_to_message") or {})
         video = self._video(message) or self._video(message.get("reply_to_message") or {})
         if not file_id and video:
@@ -449,17 +460,20 @@ class CommandRouter:
                 self.tg.send(problem)
                 return
         if not file_id and not video:
-            self.tg.send("📷 /direct needs a photo: send the photo with the caption /direct your caption, "
-                         "or reply to a photo with /direct your caption.")
+            self.tg.send(f"📷 {cmd} needs a photo: send the photo with the caption {cmd} your caption, "
+                         f"or reply to a photo with {cmd} your caption.")
             return
         if not caption:
-            self.tg.send("✍️ Add the caption after /direct, like: /direct Sunday puttu and kadala 🥥 #keralafood")
+            self.tg.send(f"✍️ Add the caption after {cmd}, like: {cmd} Sunday puttu and kadala 🥥 #keralafood")
             return
-        caption, fb_caption, problem = split_direct_caption(caption)
-        if problem:
-            self.tg.send(f"❌ Not posted. {problem}")
-            return
-        problem = validate_ig_caption(caption)
+        if only:  # /ig or /fb: one caption, one platform
+            fb_caption = caption
+        else:
+            caption, fb_caption, problem = split_direct_caption(caption)
+            if problem:
+                self.tg.send(f"❌ Not posted. {problem}")
+                return
+        problem = validate_ig_caption(caption) if only != "fb" else None
         if problem:
             self.tg.send(f"❌ Not posted. {'Instagram caption: ' if fb_caption != caption else ''}{problem}")
             return
@@ -470,18 +484,22 @@ class CommandRouter:
                 when = sch.parse_dt(r.post_date)
                 if r.status in ("posted", "posting") and when and when >= cutoff and r.notes != "direct post" \
                         and gr.mentions_dish(first, r.recipe_name):
-                    self.tg.send(self.app.repeat_message("This caption", r, "it again with /direct! instead of /direct"))
+                    self.tg.send(self.app.repeat_message("This caption", r, f"it again with {cmd}! instead of {cmd}"))
                     return
             if max(pl.malayalam_share(caption), pl.malayalam_share(fb_caption)) > 0.3:
                 self.tg.send("🔤 The plan says English captions only, and this one is mostly Malayalam, "
-                             "so I didn't post it. To post it anyway: /direct! instead of /direct")
+                             f"so I didn't post it. To post it anyway: {cmd}! instead of {cmd}")
                 return
         if not file_id:
-            self.tg.send("📤 Got it: your Reel with your caption…")
-            self.app.direct_video(video["file_id"], caption, fb_caption)
+            self.tg.send(f"📤 Got it: your Reel with your caption{self._only_text(only)}…")
+            self.app.direct_video(video["file_id"], caption, fb_caption, only=only)
             return
-        self.tg.send("📤 Got it: your photo with your caption…")
-        self.app.direct_post(self.tg.download_file(file_id), caption, fb_caption)
+        self.tg.send(f"📤 Got it: your photo with your caption{self._only_text(only)}…")
+        self.app.direct_post(self.tg.download_file(file_id), caption, fb_caption, only=only)
+
+    @staticmethod
+    def _only_text(only: str) -> str:
+        return {"ig": ", Instagram only", "fb": ", Facebook only"}.get(only, "")
 
     # ---- inline buttons -----------------------------------------------------
     def on_callback(self, cq: dict) -> None:

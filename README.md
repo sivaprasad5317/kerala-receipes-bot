@@ -97,6 +97,8 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/status` | Posts today against the limit, next scheduled post, drafts waiting, free-tier usage |
 | 📷 photo with caption `/direct your caption…` | Posts that photo with exactly your caption on Instagram + Facebook (same limits; `/direct!` skips the repeat check). No Gemini, no draft. Instagram rules still checked (max 5 hashtags, 2,200 chars) |
 | 📷 photo with caption `/direct` then `IG: …` and `FB: …` lines | Different captions: Instagram gets the `IG:` part, Facebook the `FB:` part. Leave the labels out and both get the same caption, as before |
+| 📷 photo (or video) with caption `/ig your caption…` | Instagram only, right away. Same as `/direct` otherwise (works as a reply too, `/test` applies) |
+| 📷 photo (or video) with caption `/fb your caption…` | Facebook only, right away (no 5-hashtag limit) |
 | `/direct your caption…` as a **reply** to a photo | Same, for captions longer than Telegram's 1,024-character photo caption limit |
 | `/test on` · `/test off` | Test mode: everything works (drafts, your photo, the Sheet) but nothing is published; you get "Would post…" instead |
 | `/help` | The list |
@@ -353,6 +355,7 @@ ig_interactions, ig_saves, ig_shares, stats_at`. Posts from the last 10 days are
   version still take a photo). You can change it by hand. For example, set a skipped row back to `queued`.
 - You can edit captions directly in the Sheet before you send the photo.
 - `image_prompt` is the dish description used in the prompt you copy into ChatGPT.
+- `platforms` is `ig` or `fb` for `/ig` and `/fb` posts (one platform only); empty means both.
 
 **Config** tab (key / value), all editable from your phone:
 

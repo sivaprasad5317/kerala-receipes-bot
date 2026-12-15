@@ -90,3 +90,54 @@ def test_direct_split_checks_instagram_rules_on_the_instagram_part_only():
     assert "Instagram caption:" in app.tg.texts and not app.store.recipes()
     app.router.handle(direct_photo(2, f"/direct\nIG: Lovely appam #appam\nFB: Story time {many}"))
     assert app.store.get(1).status == "posted"  # Facebook has no 5-hashtag rule
+
+
+# ---- /ig and /fb: one platform only ------------------------------------------------
+def test_ig_posts_to_instagram_only():
+    app, _ = make_app(dt(7, 10))
+    app.router.handle(direct_photo(1, "/ig Quick appam reel #appam"))
+    r = app.store.get(1)
+    assert r.platforms == "ig" and r.status == "posted"
+    assert app.meta.ig_posts and not app.meta.fb_posts
+    assert r.ig_post_url and not r.fb_post_url and "Facebook" not in app.tg.sent[-1][0]
+    app.router.handle(msg(2, "/post 1"))
+    assert "already posted" in app.tg.texts and len(app.meta.ig_posts) == 1
+
+
+def test_fb_posts_to_facebook_only_without_instagram_rules():
+    app, _ = make_app(dt(7, 10))
+    tags = " ".join(f"#t{i}" for i in range(8))  # fine on Facebook
+    app.router.handle(direct_photo(1, f"/fb Sunday lunch at home {tags}"))
+    r = app.store.get(1)
+    assert r.platforms == "fb" and r.status == "posted"
+    assert app.meta.fb_posts and not app.meta.ig_posts and r.fb_caption.startswith("Sunday lunch")
+
+
+def test_ig_failure_retries_instagram_only():
+    app, _ = make_app(dt(7, 10))
+    app.meta.ig_fail = "boom"
+    app.router.handle(direct_photo(1, "/ig Puttu time #puttu"))
+    r = app.store.get(1)
+    assert r.status == "failed" and not app.meta.fb_posts
+    app.meta.ig_fail = None
+    app.router.handle(msg(2, "/post 1"))
+    assert r.status == "posted" and len(app.meta.ig_posts) == 1 and not app.meta.fb_posts
+
+
+def test_ig_needs_photo_and_caption_and_test_mode_says_where():
+    app, _ = make_app(dt(7, 10))
+    app.router.handle(msg(1, "/ig hello"))
+    assert "/ig needs a photo" in app.tg.texts
+    app.router.handle(direct_photo(2, "/fb"))
+    assert "Add the caption after /fb" in app.tg.texts
+    app.store.set_config("test_mode", "true")
+    app.apply_test_mode()
+    app.router.handle(direct_photo(3, "/ig Test #kerala"))
+    assert "Would post" in app.tg.texts and "to Instagram now" in app.tg.texts and not app.meta.ig_posts
+
+
+def test_direct_still_posts_to_both():
+    app, _ = make_app(dt(7, 10))
+    app.router.handle(direct_photo(1, "/direct Both please #kerala"))
+    r = app.store.get(1)
+    assert r.platforms == "" and app.meta.ig_posts and app.meta.fb_posts

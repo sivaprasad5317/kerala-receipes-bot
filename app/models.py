@@ -23,6 +23,8 @@ RECIPE_HEADERS = [
     "ig_views", "ig_reach", "ig_interactions", "ig_saves", "ig_shares", "stats_at",
     # additive (Reels)
     "media_type", "video_file_id", "fb_avg_watch_s", "fb_follows",
+    # additive (/ig and /fb): "ig" or "fb" posts to that platform only; empty = both
+    "platforms",
 ]
 
 # \w misses Malayalam vowel signs (combining marks), so include the block explicitly.
@@ -73,6 +75,15 @@ class Recipe:
     video_file_id: str = ""   # Telegram file id of your video (downloaded again at posting time)
     fb_avg_watch_s: str = ""
     fb_follows: str = ""
+    platforms: str = ""       # "ig" = Instagram only, "fb" = Facebook only, "" = both
+
+    @property
+    def wants_fb(self) -> bool:
+        return self.platforms != "ig"
+
+    @property
+    def wants_ig(self) -> bool:
+        return self.platforms != "fb"
     row: int = field(default=0, repr=False)  # 1-based sheet row
 
     @property
