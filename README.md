@@ -322,6 +322,9 @@ scheduled post is due. Without it, a scheduled post goes out with the first mess
   Scheduled posts use `post_times` (default **11:00,19:30** IST, the plan's morning vs evening test).
   A scheduled post that is more than 3 hours late (Worker down) moves to the next time instead of
   going out at night. All five values are in the Sheet's **Config** tab; `/status` flags a bad value.
+- **`/direct`, `/ig` and `/fb` skip these limits:** you choose those posts by hand, so they go out right
+  away whatever the daily limit, gap or posting hours say. Only the 25-a-day safety cap applies. They still
+  count as posts, so a planned post after them still waits for its turn.
 - **No repeats:** the same dish isn't posted again within `repeat_days` (default **30**). The check knows
   common spellings (biryani/biriyani, kozhi/chicken). `/add!`, `/post!`, `/direct!` or a photo caption
   starting with `!` skip it when it really is a different dish.

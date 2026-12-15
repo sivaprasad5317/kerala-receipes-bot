@@ -141,3 +141,29 @@ def test_direct_still_posts_to_both():
     app.router.handle(direct_photo(1, "/direct Both please #kerala"))
     r = app.store.get(1)
     assert r.platforms == "" and app.meta.ig_posts and app.meta.fb_posts
+
+
+# ---- /direct, /ig, /fb skip the plan's daily limit -----------------------------------
+def test_direct_posts_skip_daily_limit_and_gap_but_not_safety_cap():
+    from app import scheduler as sch
+    from app.config import HARD_DAILY_CAP
+    app, _ = make_app(dt(7, 23))  # outside posting hours too
+    app.store.set_config("post_log", sch.format_post_log([(dt(7, 22, 30), True)], dt(7, 23)))  # today's 1 post, 30 min ago
+    for i, cmd in enumerate(("/direct Both #kerala", "/ig Insta #kerala", "/fb Face #kerala"), start=1):
+        app.router.handle(direct_photo(i, cmd))
+        assert app.store.get(i).status == "posted", app.tg.texts
+    assert "scheduled" not in app.tg.texts
+    app.store.set_config("post_log", sch.format_post_log(
+        [(dt(7, 20, i), True) for i in range(HARD_DAILY_CAP)], dt(7, 23)))
+    app.router.handle(direct_photo(9, "/ig Over the cap #kerala"))
+    assert "Safety cap" in app.tg.texts and app.store.get(4).status != "posted"
+
+
+def test_scheduled_direct_post_goes_out_with_post_command():
+    app, _ = make_app(dt(7, 12))
+    r = app.store.add("Old direct", notes="direct post")
+    app.store.update(r, ig_caption="Hi #kerala", fb_caption="Hi", status="scheduled",
+                     scheduled_at="2026-12-09 11:00", image_url="https://x/y.jpg", platforms="ig")
+    app.store.set_config("post_log", "2026-12-07 11:30 manual")
+    app.router.handle(msg(1, "/post 1"))
+    assert r.status == "posted" and app.meta.ig_posts and not app.meta.fb_posts

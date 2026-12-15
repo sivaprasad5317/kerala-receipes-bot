@@ -518,7 +518,10 @@ class App:
             nxt = sch.next_time_allowed(self.posted_times(), now, HARD_DAILY_CAP)
             return (f"⏳ Safety cap reached ({HARD_DAILY_CAP} posts in the last 24h). "
                     f"Try /post {r.id} again {sch.human_dt(nxt, now)}.")
-        reason = gr.why_not_now(events, now, lim, check_window=not explicit)
+        # /direct, /ig and /fb are posted by hand on purpose: they skip the plan's daily limit,
+        # gap and posting hours (the safety cap above still applies).
+        direct = r.notes == DIRECT_NOTE
+        reason = None if direct else gr.why_not_now(events, now, lim, check_window=not explicit)
         if reason is None:
             if r.status == "scheduled":
                 self.store.update(r, status="drafted", scheduled_at="")
