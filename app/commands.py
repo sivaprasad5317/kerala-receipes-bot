@@ -50,9 +50,35 @@ The same dish isn't posted twice within 30 days. To post it anyway: /add! dish o
 /status: posts today and free-tier usage
 /direct <caption>: send as a photo's caption and I post that photo with that caption
   (no Gemini, same caption on Instagram + Facebook). For a long caption, reply to a photo with /direct <caption>.
+  Different captions: put IG: and FB: on their own lines after /direct.
 /test on|off: test mode, everything works but nothing is published
 
 After each post, tap 🤖 AI image or 📷 My own photo so we can compare how each does."""
+
+SPLIT_RE = re.compile(r"^[ \t]*(ig|insta|instagram|fb|facebook)[ \t]*:[ \t]*", re.I | re.M)
+
+
+def split_direct_caption(text: str) -> tuple[str, str, str]:
+    """/direct text -> (instagram, facebook, problem). Without IG:/FB: lines both get the same text.
+    With them, each platform gets its own part:
+        IG: the Instagram caption
+        FB: the Facebook caption"""
+    parts = SPLIT_RE.split(text)
+    if len(parts) == 1:
+        return text, text, ""
+    if parts[0].strip():
+        return "", "", "Start the caption with IG: or FB: when you use them (or leave both out for one caption)."
+    found: dict[str, str] = {}
+    for label, body in zip(parts[1::2], parts[2::2]):
+        key = "ig" if label.lower().startswith("i") else "fb"
+        if key in found:
+            return "", "", f"{'IG' if key == 'ig' else 'FB'}: appears twice. Use it once."
+        found[key] = body.strip()
+    if set(found) != {"ig", "fb"} or not all(found.values()):
+        return "", "", ("Give both captions, each on its own line:\nIG: your Instagram caption\n"
+                         "FB: your Facebook caption\n(or leave both labels out to use one caption for both)")
+    return found["ig"], found["fb"], ""
+
 
 DIRECT_RE = re.compile(r"^/direct(!?)(?:@\w+)?(?:\s+(.*))?$", re.S | re.I)
 
@@ -429,9 +455,13 @@ class CommandRouter:
         if not caption:
             self.tg.send("✍️ Add the caption after /direct, like: /direct Sunday puttu and kadala 🥥 #keralafood")
             return
-        problem = validate_ig_caption(caption)
+        caption, fb_caption, problem = split_direct_caption(caption)
         if problem:
             self.tg.send(f"❌ Not posted. {problem}")
+            return
+        problem = validate_ig_caption(caption)
+        if problem:
+            self.tg.send(f"❌ Not posted. {'Instagram caption: ' if fb_caption != caption else ''}{problem}")
             return
         if not force:
             first = caption.strip().splitlines()[0]
@@ -442,16 +472,16 @@ class CommandRouter:
                         and gr.mentions_dish(first, r.recipe_name):
                     self.tg.send(self.app.repeat_message("This caption", r, "it again with /direct! instead of /direct"))
                     return
-            if pl.malayalam_share(caption) > 0.3:
+            if max(pl.malayalam_share(caption), pl.malayalam_share(fb_caption)) > 0.3:
                 self.tg.send("🔤 The plan says English captions only, and this one is mostly Malayalam, "
                              "so I didn't post it. To post it anyway: /direct! instead of /direct")
                 return
         if not file_id:
             self.tg.send("📤 Got it: your Reel with your caption…")
-            self.app.direct_video(video["file_id"], caption)
+            self.app.direct_video(video["file_id"], caption, fb_caption)
             return
         self.tg.send("📤 Got it: your photo with your caption…")
-        self.app.direct_post(self.tg.download_file(file_id), caption)
+        self.app.direct_post(self.tg.download_file(file_id), caption, fb_caption)
 
     # ---- inline buttons -----------------------------------------------------
     def on_callback(self, cq: dict) -> None:

@@ -96,6 +96,7 @@ Only your own Telegram chat (`TELEGRAM_CHAT_ID`) is obeyed. Everyone else is sil
 | `/delete 12` | Drop a draft (same as `/skip 12`). Published posts are deleted in the IG/FB app |
 | `/status` | Posts today against the limit, next scheduled post, drafts waiting, free-tier usage |
 | 📷 photo with caption `/direct your caption…` | Posts that photo with exactly your caption on Instagram + Facebook (same limits; `/direct!` skips the repeat check). No Gemini, no draft. Instagram rules still checked (max 5 hashtags, 2,200 chars) |
+| 📷 photo with caption `/direct` then `IG: …` and `FB: …` lines | Different captions: Instagram gets the `IG:` part, Facebook the `FB:` part. Leave the labels out and both get the same caption, as before |
 | `/direct your caption…` as a **reply** to a photo | Same, for captions longer than Telegram's 1,024-character photo caption limit |
 | `/test on` · `/test off` | Test mode: everything works (drafts, your photo, the Sheet) but nothing is published; you get "Would post…" instead |
 | `/help` | The list |

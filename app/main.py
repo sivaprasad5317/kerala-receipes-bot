@@ -355,25 +355,25 @@ class App:
                             buttons=draft_buttons(recipe.id, post=True))]
         self.remember_messages(recipe, ids)
 
-    def direct_video(self, file_id: str, caption: str) -> Recipe:
+    def direct_video(self, file_id: str, caption: str, fb_caption: str | None = None) -> Recipe:
         """/direct with a video: your Reel with exactly your caption."""
         first = caption.strip().splitlines()[0]
         name = (first[:57] + "…") if len(first) > 60 else first
         recipe = self.store.add(name, notes=DIRECT_NOTE)
-        self.store.update(recipe, ig_caption=caption, fb_caption=caption, status="drafted", format="reel",
+        self.store.update(recipe, ig_caption=caption, fb_caption=fb_caption or caption, status="drafted", format="reel",
                           media_type="reel", video_file_id=file_id, media_source="own")
         reply = self.post_or_hold(recipe, force=True)
         if reply:
             self.tg.send(reply)
         return recipe
 
-    def direct_post(self, photo: bytes, caption: str) -> Recipe:
+    def direct_post(self, photo: bytes, caption: str, fb_caption: str | None = None) -> Recipe:
         """/direct: post your photo with your own caption on both platforms right away. No Gemini.
         Saved as a Sheet row (notes "direct post") so links, retries and the safety cap work as usual."""
         first = caption.strip().splitlines()[0]
         name = (first[:57] + "…") if len(first) > 60 else first
         recipe = self.store.add(name, notes=DIRECT_NOTE)
-        self.store.update(recipe, ig_caption=caption, fb_caption=caption, status="drafted")
+        self.store.update(recipe, ig_caption=caption, fb_caption=fb_caption or caption, status="drafted")
         self.store_photo(recipe, photo)
         reply = self.post_or_hold(recipe, force=True)  # the repeat check ran on the caption already
         if reply:

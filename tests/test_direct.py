@@ -55,3 +55,38 @@ def test_normal_photo_flow_unchanged():
     app.create_draft(r)
     app.router.handle(photo_msg(5, "1"))
     assert r.status == "posted" and r.ig_caption != "1"
+
+
+# ---- different Instagram and Facebook captions ---------------------------------------
+from app.commands import split_direct_caption  # noqa: E402
+
+
+def test_split_caption_rules():
+    assert split_direct_caption("Same for both #kerala") == ("Same for both #kerala", "Same for both #kerala", "")
+    ig, fb, err = split_direct_caption("IG: Short and sweet #puttu\nFB: Longer story\nwith two lines")
+    assert (ig, fb, err) == ("Short and sweet #puttu", "Longer story\nwith two lines", "")
+    ig, fb, err = split_direct_caption("facebook: FB first\n\ninstagram: then IG")
+    assert (ig, fb) == ("then IG", "FB first") and not err
+    assert "Give both" in split_direct_caption("IG: only instagram")[2]
+    assert "Start the caption" in split_direct_caption("hello\nIG: a\nFB: b")[2]
+    assert "twice" in split_direct_caption("IG: a\nIG: b\nFB: c")[2]
+    assert split_direct_caption("Recipe: rice, coconut")[2] == ""  # other "word:" lines are just text
+
+
+def test_direct_with_different_captions_posts_each_platform_its_own():
+    app, _ = make_app(dt(7, 10))
+    app.router.handle(direct_photo(1, "/direct\nIG: Sunday puttu 🥥 #keralafood #puttu\n"
+                                      "FB: Sunday mornings at home meant puttu and kadala.\nWho else grew up on this?"))
+    r = app.store.get(1)
+    assert r.status == "posted" and r.recipe_name.startswith("Sunday puttu")
+    assert r.ig_caption == "Sunday puttu 🥥 #keralafood #puttu"
+    assert r.fb_caption == "Sunday mornings at home meant puttu and kadala.\nWho else grew up on this?"
+
+
+def test_direct_split_checks_instagram_rules_on_the_instagram_part_only():
+    app, _ = make_app(dt(7, 10))
+    many = " ".join(f"#t{i}" for i in range(8))
+    app.router.handle(direct_photo(1, f"/direct\nIG: hi {many}\nFB: fine"))
+    assert "Instagram caption:" in app.tg.texts and not app.store.recipes()
+    app.router.handle(direct_photo(2, f"/direct\nIG: Lovely appam #appam\nFB: Story time {many}"))
+    assert app.store.get(1).status == "posted"  # Facebook has no 5-hashtag rule
